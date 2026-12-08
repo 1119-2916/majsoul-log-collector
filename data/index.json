@@ -1,10 +1,10 @@
 {
   "total": 0,
   "last_run": {
-    "ran_at": 1796739581,
+    "ran_at": 1796746510,
     "listing": {
-      "status": "not_applicable",
-      "reason": "amae-koromo does not index Silver room; listing source is Majsoul fetchGameRecordList (needs account token, not yet provided)"
+      "status": "blocked",
+      "reason": "majsoul login failed: requestConnection result=1: 22/auth: oauth2Auth[22/auth]: server error code 110 (ERR_OAUTH2_FAILED) | 22/direct: oauth2Check: server error code 109 (ERR_OAUTH2_EXPIRED) | 7/auth: oauth2Auth[7/auth]: server error code 110 (ERR_OAUTH2_FAILED)"
     },
     "inbox": {
       "found": 0,

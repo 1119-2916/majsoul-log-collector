@@ -27,10 +27,26 @@ def step1(dry_run=False):
     cfg = config_mod.load()
     games = store.load()
     result = {"ran_at": int(time.time()), "listing": None, "inbox": None, "total": len(games)}
-    if cfg.get("listing_source", "amae") != "amae":
+    source = cfg.get("listing_source", "amae")
+    if source == "majsoul":
+      try:
+        from .majsoul import fetch_game_records, MajsoulError
+        from . import auth as auth_mod
+        try:
+            recs = fetch_game_records(cfg)
+        except (auth_mod.SecretMissing, auth_mod.SecretInvalid) as e:
+            raise MajsoulError(str(e))
+        a, d = store.merge(games, recs[: cfg["limit_per_run"]])
+        result["listing"] = {"status": "ok", "fetched": len(recs), "added": a, "duplicates": d}
+      except Exception as e:
+        from .majsoul import MajsoulError as _ME
+        if isinstance(e, _ME):
+            result["listing"] = {"status": "blocked", "reason": str(e)}
+        else:
+            raise
+    elif source != "amae":
         result["listing"] = {"status": "not_applicable",
-            "reason": "amae-koromo does not index Silver room; listing source is Majsoul fetchGameRecordList (needs account token, not yet provided)"}
-        recs = None
+            "reason": f"unknown listing_source: {source}"}
     if result["listing"] is None:
       try:
         recs = fetch_player_records(cfg, token=config_mod.cap_token(cfg))

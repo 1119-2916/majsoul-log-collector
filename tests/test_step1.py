@@ -34,3 +34,16 @@ def test_extract_uuids_from_paste():
             "bare 251207-cccccccc-1111-2222-3333-444444444444 end")
     assert extract_uuids(text) == ["251208-aaaaaaaa-1111-2222-3333-444444444444",
                                    "251207-cccccccc-1111-2222-3333-444444444444"]
+
+def test_majsoul_normalize():
+    from mlc.majsoul import normalize as ms_normalize
+    fix = json.loads((Path(__file__).parent / "fixtures" / "majsoul_record.json").read_text())
+    r = ms_normalize(fix, {"account_id": 12345678})
+    assert r["uuid"] == "fixture-uuid-1001"
+    assert r["source"] == "majsoul"
+    assert r["mode_id"] == 4
+    assert r["start_time"] == 1765000000 and r["end_time"] == 1765001800
+    assert r["my_nickname"] == "fixture-me"
+    assert r["my_score"] == 25000 and r["my_rank"] == 2
+    assert r["paipu_url"] == "https://game.mahjongsoul.com/?paipu=fixture-uuid-1001_a12345678"
+    assert [p["score"] for p in r["players"]] == [25000, 35000, 15000, 25000]
