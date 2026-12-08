@@ -53,7 +53,15 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("step1"); s.add_argument("--dry-run", action="store_true")
     sub.add_parser("status")
+    sub.add_parser("auth-check")
     args = ap.parse_args()
+    if args.cmd == "auth-check":
+        from .auth import secret_status
+        st = secret_status()
+        if not st["present"]: print("auth: not set (secrets/majsoul.json missing)")
+        elif not st["valid"]: print(f"auth: present but invalid ({st.get('reason')})")
+        else: print("auth: set and valid (values not shown)")
+        return 0
     if args.cmd == "step1": return step1(dry_run=args.dry_run)
     if args.cmd == "status":
         games = store.load(); print(f"total={len(games)}"); return 0

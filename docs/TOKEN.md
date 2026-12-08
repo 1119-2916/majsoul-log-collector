@@ -1,4 +1,21 @@
-# access_token の取得方法（雀魂 WebSocket API 用）
+# ログイントークン（雀魂 WebSocket API 用）
+
+## 現在の使用版の形式（2026-12-09 ユーザー指定）
+
+シークレットは JSON オブジェクトとして `secrets/majsoul.json`（権限600、gitignore済み）にだけ保持する。値は表示・ログ・コミットしない。
+
+```json
+{
+  "uid": "Data.UserInfo.ID の値",
+  "token": "Data.UserInfo.Token の値",
+  "device_id": "DeviceID の値",
+  "gateway": "wss://jpgsbk.mahjongsoul.com/gateway"
+}
+```
+
+雛形は `majsoul-secret.example.json`。読み込みと検証は `mlc/auth.py`（`python3 -m mlc.cli auth-check` で有無と妥当性だけ確認できる。値は出ない）。
+
+## （旧方式）ブラウザセッションから access_token を取り出す方法
 
 公式に「発行」する場所はない。自分のブラウザ版雀魂のログインセッションから取り出す。
 
