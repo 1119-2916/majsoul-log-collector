@@ -1,0 +1,16 @@
+{
+  "total": 0,
+  "last_run": {
+    "ran_at": 1796739048,
+    "listing": {
+      "status": "blocked",
+      "reason": "account_id (numeric) is not set in config.json"
+    },
+    "inbox": {
+      "found": 0,
+      "added": 0,
+      "duplicates": 0
+    },
+    "total": 0
+  }
+}

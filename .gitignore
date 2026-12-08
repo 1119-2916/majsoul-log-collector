@@ -1,3 +1,5 @@
 config.json
 *.token
 __pycache__/
+config.json
+secrets/

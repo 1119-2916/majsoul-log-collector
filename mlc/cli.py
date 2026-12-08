@@ -1,0 +1,57 @@
+import argparse, json, sys, time
+from pathlib import Path
+from . import config as config_mod, store
+from .listing import fetch_player_records, ListingBlocked
+from .paipu import parse_paipu, paipu_url
+ROOT = Path(__file__).resolve().parent.parent
+def _inbox_records(cfg):
+    recs = []
+    for p in sorted((ROOT / "inbox").glob("*")):
+        if p.suffix not in (".json", ".jsonl", ".txt") or p.name.startswith("."): continue
+        text = p.read_text(encoding="utf-8")
+        if p.suffix == ".txt":
+            for line in text.splitlines():
+                u = parse_paipu(line)
+                if u: recs.append({"uuid": u, "source": "inbox", "paipu_url": paipu_url(u, cfg.get("account_id"))})
+            continue
+        objs = []
+        if p.suffix == ".jsonl":
+            objs = [json.loads(l) for l in text.splitlines() if l.strip()]
+        else:
+            o = json.loads(text); objs = o if isinstance(o, list) else [o]
+        for o in objs:
+            u = o.get("uuid") or o.get("id") or (parse_paipu(o["paipu_url"]) if o.get("paipu_url") else None)
+            if u: recs.append({**o, "uuid": u, "source": o.get("source", "inbox"),
+                               "paipu_url": o.get("paipu_url") or paipu_url(u, cfg.get("account_id"))})
+    return recs
+def step1(dry_run=False):
+    cfg = config_mod.load()
+    games = store.load()
+    result = {"ran_at": int(time.time()), "listing": None, "inbox": None, "total": len(games)}
+    try:
+        recs = fetch_player_records(cfg, token=config_mod.cap_token(cfg))
+        a, d = store.merge(games, recs[: cfg["limit_per_run"]])
+        result["listing"] = {"status": "ok", "fetched": len(recs), "added": a, "duplicates": d}
+    except ListingBlocked as e:
+        result["listing"] = {"status": "blocked", "reason": str(e)}
+    recs = _inbox_records(cfg)
+    a, d = store.merge(games, recs)
+    result["inbox"] = {"found": len(recs), "added": a, "duplicates": d}
+    result["total"] = len(games)
+    if not dry_run:
+        store.save(games)
+        (ROOT / "data" / "index.json").write_text(json.dumps(
+            {"total": len(games), "last_run": result}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["listing"]["status"] == "ok" else 2
+def main():
+    ap = argparse.ArgumentParser(prog="mlc")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("step1"); s.add_argument("--dry-run", action="store_true")
+    sub.add_parser("status")
+    args = ap.parse_args()
+    if args.cmd == "step1": return step1(dry_run=args.dry_run)
+    if args.cmd == "status":
+        games = store.load(); print(f"total={len(games)}"); return 0
+if __name__ == "__main__":
+    sys.exit(main())

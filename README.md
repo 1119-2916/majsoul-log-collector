@@ -28,3 +28,17 @@ python3 scripts/collect.py
 
 - アカウントのパスワードやトークンはこのリポジトリに置かない（公開リポジトリ）
 - 雀魂の利用規約と、短時間の大量アクセスを避けるレート配慮を守る
+
+## Step 1（実装済み）: 識別子の取得と重複なし push
+
+牌譜そのものではなく、まず「どの対局があるか」の識別子（uuid・牌譜URL・日時・モード・自分の順位/点数）を集めて `data/games.jsonl` に重複なく貯め、このリポジトリに push する段階。
+
+```bash
+python3 -m mlc.cli step1     # 一覧取得 + inbox 取り込み + 重複除去して保存
+python3 -m mlc.cli status    # 現在の件数
+python3 tests/test_step1.py  # 基本テスト（pytest でも可）
+```
+
+- 一覧取得は amae-koromo `player_records`（要: 数値の account_id）。現在は mirror が Cap トークンを要求するため、トークンが無いと `listing.status = blocked` と正直に記録して止まる（`data/index.json` に理由が残る）。トークンは `secrets/cap_token` か環境変数 `MLC_CAP_TOKEN` に置く（commit しない）。
+- inbox/ に牌譜URL一覧（.txt）や JSON/JSONL を置けば、一覧に載らない対局も同じ重複除去で取り込める。
+- 毎日 06:12 JST に定期実行し、変化があれば自動で commit / push する。

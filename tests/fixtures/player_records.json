@@ -1,0 +1,5 @@
+[{"uuid": "fixture-uuid-0001", "modeId": 16, "startTime": 1765000000000, "endTime": 1765003600000,
+  "players": [{"accountId": 111, "nickname": "p1", "score": 35000},
+              {"accountId": 12345678, "nickname": "user35400222664", "score": 26000},
+              {"accountId": 333, "nickname": "p3", "score": 24000},
+              {"accountId": 444, "nickname": "p4", "score": 15000}]}]

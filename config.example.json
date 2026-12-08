@@ -1,5 +1,6 @@
 {
-  "player_id": "PUT_YOUR_MAJSOUL_PLAYER_ID_HERE",
+  "nickname": "in-game nickname (search key)",
+  "account_id": null,
   "limit_per_run": 100,
-  "note": "Copy to config.json (gitignored) and fill in the player ID. Never commit credentials or tokens."
+  "note": "account_id is the NUMERIC player ID shown on the profile screen (amae-koromo player_records needs it). Copy to config.json (gitignored). Cap token, if issued, goes in secrets/cap_token or env MLC_CAP_TOKEN - never commit it."
 }
