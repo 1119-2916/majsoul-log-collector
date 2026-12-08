@@ -2,17 +2,16 @@ import argparse, json, sys, time
 from pathlib import Path
 from . import config as config_mod, store
 from .listing import fetch_player_records, ListingBlocked
-from .paipu import parse_paipu, paipu_url
+from .paipu import parse_paipu, paipu_url, extract_uuids
 ROOT = Path(__file__).resolve().parent.parent
 def _inbox_records(cfg):
     recs = []
     for p in sorted((ROOT / "inbox").glob("*")):
-        if p.suffix not in (".json", ".jsonl", ".txt") or p.name.startswith("."): continue
+        if p.suffix not in (".json", ".jsonl", ".txt", ".md", "") or p.name.startswith(".") or p.name == "README.md": continue
         text = p.read_text(encoding="utf-8")
-        if p.suffix == ".txt":
-            for line in text.splitlines():
-                u = parse_paipu(line)
-                if u: recs.append({"uuid": u, "source": "inbox", "paipu_url": paipu_url(u, cfg.get("account_id"))})
+        if p.suffix in (".txt", ".md", ""):
+            for u in extract_uuids(text):
+                recs.append({"uuid": u, "source": "inbox", "paipu_url": paipu_url(u, cfg.get("account_id"))})
             continue
         objs = []
         if p.suffix == ".jsonl":

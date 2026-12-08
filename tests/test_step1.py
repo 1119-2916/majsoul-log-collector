@@ -26,3 +26,11 @@ def test_merge_dedup(tmp_path, monkeypatch):
     assert (a, d) == (1, 1) and len(again) == 3
 if __name__ == "__main__":
     test_normalize_rank_and_url(); test_parse_paipu(); print("basic tests ok (merge test needs pytest)")
+
+def test_extract_uuids_from_paste():
+    from mlc.paipu import extract_uuids
+    text = ("x https://game.mahjongsoul.com/?paipu=251208-aaaaaaaa-1111-2222-3333-444444444444_a82342223 y\n"
+            "dup https://game.mahjongsoul.com/?paipu=251208-aaaaaaaa-1111-2222-3333-444444444444_a1\n"
+            "bare 251207-cccccccc-1111-2222-3333-444444444444 end")
+    assert extract_uuids(text) == ["251208-aaaaaaaa-1111-2222-3333-444444444444",
+                                   "251207-cccccccc-1111-2222-3333-444444444444"]

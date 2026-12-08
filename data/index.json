@@ -1,7 +1,7 @@
 {
   "total": 0,
   "last_run": {
-    "ran_at": 1796739409,
+    "ran_at": 1796739581,
     "listing": {
       "status": "not_applicable",
       "reason": "amae-koromo does not index Silver room; listing source is Majsoul fetchGameRecordList (needs account token, not yet provided)"
