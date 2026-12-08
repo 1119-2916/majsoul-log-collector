@@ -28,11 +28,16 @@ def step1(dry_run=False):
     cfg = config_mod.load()
     games = store.load()
     result = {"ran_at": int(time.time()), "listing": None, "inbox": None, "total": len(games)}
-    try:
+    if cfg.get("listing_source", "amae") != "amae":
+        result["listing"] = {"status": "not_applicable",
+            "reason": "amae-koromo does not index Silver room; listing source is Majsoul fetchGameRecordList (needs account token, not yet provided)"}
+        recs = None
+    if result["listing"] is None:
+      try:
         recs = fetch_player_records(cfg, token=config_mod.cap_token(cfg))
         a, d = store.merge(games, recs[: cfg["limit_per_run"]])
         result["listing"] = {"status": "ok", "fetched": len(recs), "added": a, "duplicates": d}
-    except ListingBlocked as e:
+      except ListingBlocked as e:
         result["listing"] = {"status": "blocked", "reason": str(e)}
     recs = _inbox_records(cfg)
     a, d = store.merge(games, recs)
