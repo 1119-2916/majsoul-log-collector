@@ -23,7 +23,7 @@ def _inbox_records(cfg):
             if u: recs.append({**o, "uuid": u, "source": o.get("source", "inbox"),
                                "paipu_url": o.get("paipu_url") or paipu_url(u, cfg.get("account_id"))})
     return recs
-def step1(dry_run=False):
+def step1(dry_run=False, fetch_uuid=None):
     cfg = config_mod.load()
     games = store.load()
     result = {"ran_at": int(time.time()), "listing": None, "inbox": None, "total": len(games)}
@@ -32,12 +32,19 @@ def step1(dry_run=False):
       try:
         from .majsoul import fetch_game_records, MajsoulError
         from . import auth as auth_mod
+        info = {}
         try:
-            recs = fetch_game_records(cfg)
+            recs = fetch_game_records(cfg, p0_uuid=fetch_uuid, info_out=info)
         except (auth_mod.SecretMissing, auth_mod.SecretInvalid) as e:
             raise MajsoulError(str(e))
         a, d = store.merge(games, recs[: cfg["limit_per_run"]])
         result["listing"] = {"status": "ok", "fetched": len(recs), "added": a, "duplicates": d}
+        if info:
+            result["run"] = {k: info[k] for k in
+                             ("client_version_string", "route_id", "account_id")
+                             if k in info}
+        if "p0_fetch" in info:
+            result["p0_fetch"] = info["p0_fetch"]
       except Exception as e:
         from .majsoul import MajsoulError as _ME
         if isinstance(e, _ME):
@@ -68,6 +75,8 @@ def main():
     ap = argparse.ArgumentParser(prog="mlc")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("step1"); s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--fetch-uuid", default=None,
+                   help="also fetch this game's raw record (P0 step 3) in the same login session")
     sub.add_parser("status")
     sub.add_parser("auth-check")
     args = ap.parse_args()
@@ -78,7 +87,7 @@ def main():
         elif not st["valid"]: print(f"auth: present but invalid ({st.get('reason')})")
         else: print("auth: set and valid (values not shown)")
         return 0
-    if args.cmd == "step1": return step1(dry_run=args.dry_run)
+    if args.cmd == "step1": return step1(dry_run=args.dry_run, fetch_uuid=args.fetch_uuid)
     if args.cmd == "status":
         games = store.load(); print(f"total={len(games)}"); return 0
 if __name__ == "__main__":

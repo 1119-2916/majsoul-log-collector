@@ -143,6 +143,12 @@ _MESSAGES = {
     "ReqGameRecordList": {"start": (1, "uint32", None, None),
                           "count": (2, "uint32", None, None),
                           "type": (3, "uint32", None, None)},
+    "ReqGameRecord": {"game_uuid": (1, "string", None, None),
+                      "client_version_string": (2, "string", None, None)},
+    "ResGameRecord": {"error": (1, "message", None, "Error"),
+                      "head": (3, "message", None, "RecordGame"),
+                      "data": (4, "bytes", None, None),
+                      "data_url": (5, "string", None, None)},
     "ReqRequestConnection": {"type": (2, "uint32", None, None),
                              "route_id": (3, "string", None, None),
                              "timestamp": (4, "uint64", None, None),
@@ -196,6 +202,7 @@ _METHODS = {  # "Service.method" -> (request type, response type)
     "Lobby.loginBeat": ("ReqLoginBeat", "ResCommon"),
     "Lobby.loginSuccess": ("ReqCommon", "ResCommon"),
     "Lobby.fetchGameRecordList": ("ReqGameRecordList", "ResGameRecordList"),
+    "Lobby.fetchGameRecord": ("ReqGameRecord", "ResGameRecord"),
 }
 _TYPE_ENUM = {"string": 9, "bytes": 12, "uint32": 13, "uint64": 4,
               "int32": 5, "bool": 8}
@@ -675,7 +682,50 @@ def normalize(record, cfg, my_account_id=None):
 
 
 # ------------------------------------------------------------------ fetch
-def fetch_game_records(cfg):
+def fetch_one_record(conn, game_uuid, cvs):
+    """P0 step 3: fetch one full game record on an already logged-in
+    connection and save it under data/raw/<uuid>.bin as
+    Wrapper{".lq.ResGameRecord", data} protobuf bytes (if the payload
+    arrives via data_url it is downloaded into `data` first).
+    Returns (relative_path, byte_size). Raw records contain other
+    players' data: data/raw/ is gitignored and never committed."""
+    resp = conn.call("Lobby.fetchGameRecord",
+                     {"game_uuid": game_uuid, "client_version_string": cvs})
+    _err(resp, "fetchGameRecord")
+    if not resp.data and resp.data_url:
+        req = urllib.request.Request(resp.data_url,
+                                     headers={"User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                payload = r.read()
+        except Exception as e:
+            raise MajsoulError(
+                f"fetchGameRecord: data_url download failed "
+                f"({type(e).__name__})") from e
+        if not payload:
+            raise MajsoulError("fetchGameRecord: data_url returned empty")
+        resp.data = payload
+    if not resp.data:
+        raise MajsoulError("fetchGameRecord: empty data in response")
+    # Save in the P0 format: a Wrapper explicitly named
+    # ".lq.ResGameRecord" (response frames on the wire leave the
+    # Wrapper name empty, so always re-encode rather than copying the
+    # raw frame bytes).
+    cls = _classes()
+    wrapper = cls["Wrapper"]()
+    wrapper.name = ".lq.ResGameRecord"
+    wrapper.data = resp.SerializeToString()
+    raw = wrapper.SerializeToString()
+    out_dir = ROOT / "data" / "raw"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"{game_uuid}.bin"
+    tmp = out_dir / f"{game_uuid}.bin.tmp"
+    tmp.write_bytes(raw)
+    os.replace(tmp, final)
+    return f"data/raw/{game_uuid}.bin", len(raw)
+
+
+def fetch_game_records(cfg, p0_uuid=None, info_out=None):
     """Log in and return up to cfg['limit_per_run'] normalized records
     (newest first). Raises MajsoulError / auth.SecretMissing /
     auth.SecretInvalid with non-secret reasons."""
@@ -723,6 +773,7 @@ def fetch_game_records(cfg):
     limit = cfg.get("limit_per_run", 100)
     conn = None
     account_id = None
+    used_route = None
     errors = []
     for route_id, ws_url in endpoints[:2]:
         candidate = None
@@ -731,6 +782,7 @@ def fetch_game_records(cfg):
             account_id = _login(candidate, route_id, fresh_uid,
                                 fresh_token, cvs, client_version)
             conn = candidate
+            used_route = route_id
             break
         except MajsoulError as e:
             errors.append(f"{route_id}: {e}")
@@ -738,6 +790,10 @@ def fetch_game_records(cfg):
                 candidate.close()
     if conn is None:
         raise MajsoulError("majsoul login failed: " + " | ".join(errors))
+    if info_out is not None:
+        info_out.update({"client_version_string": cvs,
+                         "route_id": used_route,
+                         "account_id": account_id})
     try:
         records = []
         start = 0
@@ -754,6 +810,14 @@ def fetch_game_records(cfg):
             start += len(page)
             if resp.total_count and start >= resp.total_count:
                 break
-        return [normalize(r, cfg, my_account_id=account_id) for r in records]
+        normalized = [normalize(r, cfg, my_account_id=account_id)
+                      for r in records]
+        if p0_uuid:
+            # Same login session: P0 step 3 raw fetch for one uuid.
+            path, size = fetch_one_record(conn, p0_uuid, cvs)
+            if info_out is not None:
+                info_out["p0_fetch"] = {"uuid": p0_uuid, "path": path,
+                                        "bytes": size}
+        return normalized
     finally:
         conn.close()

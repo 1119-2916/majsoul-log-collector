@@ -107,3 +107,24 @@ up or planned.
 - Because quick-login mints a fresh session token on every run from
   the stored Yostar credentials, the stored credentials are the
   long-lived part: re-running step1 later needs no re-capture.
+
+## P0 step 3 — raw record fetch (2026-12-09)
+
+`python3 -m mlc.cli step1 --fetch-uuid <uuid>` additionally calls
+`Lobby.fetchGameRecord {game_uuid, client_version_string}` in the
+same login session and saves the record for later analysis:
+`data/raw/<uuid>.bin` holds `Wrapper{name: ".lq.ResGameRecord",
+data: <encoded ResGameRecord>}` (if `data` is empty and `data_url`
+is present, the payload is downloaded into `data` first; response
+frames on the wire leave the Wrapper name empty, so the wrapper is
+always re-encoded with the name set). `data/raw/` is gitignored —
+raw records contain other players' play and are never committed.
+
+Verified live for uuid `261208-526a9e7e-…`: saved 49,225 bytes
+(48,778 bytes of record data, delivered inline, no `data_url`);
+decoded head matches the requested uuid. The same run's listing
+reported fetched 100 / added 0 / duplicates 100 (dedup against the
+earlier collection), route `jp-1`, client_version_string
+`WebGL_2022-0.16.299`, ~18s total. The Epsilon reviewer check
+(P0 step 4) is out of scope for this run — the reviewer is not
+deployed on this VM.
