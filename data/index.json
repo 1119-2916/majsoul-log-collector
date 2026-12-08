@@ -1,11 +1,11 @@
 {
-  "total": 100,
+  "total": 198,
   "last_run": {
-    "ran_at": 1796747216,
+    "ran_at": 1796747515,
     "listing": {
       "status": "ok",
-      "fetched": 100,
-      "added": 0,
+      "fetched": 198,
+      "added": 98,
       "duplicates": 100
     },
     "inbox": {
@@ -13,16 +13,11 @@
       "added": 0,
       "duplicates": 0
     },
-    "total": 100,
+    "total": 198,
     "run": {
       "client_version_string": "WebGL_2022-0.16.299",
       "route_id": "jp-1",
       "account_id": 103101147
-    },
-    "p0_fetch": {
-      "uuid": "261208-526a9e7e-9326-41ac-9128-72efc8b8d808",
-      "path": "data/raw/261208-526a9e7e-9326-41ac-9128-72efc8b8d808.bin",
-      "bytes": 49220
     }
   }
 }
