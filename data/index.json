@@ -1,10 +1,10 @@
 {
   "total": 0,
   "last_run": {
-    "ran_at": 1796739048,
+    "ran_at": 1796739233,
     "listing": {
       "status": "blocked",
-      "reason": "account_id (numeric) is not set in config.json"
+      "reason": "all mirrors failed: https://5-data.amae-koromo.com: cap token required (HTTP 429) | https://1.data.amae-koromo.com: cap token required (HTTP 429) | https://4.data.amae-koromo.com: cap token required (HTTP 429) | https://2.data.amae-koromo.com: Remote end closed connection without response | https://3.data.amae-koromo.com: Remote end closed connection without response"
     },
     "inbox": {
       "found": 0,

@@ -4,8 +4,14 @@ class ListingBlocked(Exception): pass
 def _get(url, token):
     req = urllib.request.Request(url, headers={"User-Agent": "majsoul-log-collector/0.1"})
     if token: req.add_header("X-Cap-Token", token)
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return r.read().decode("utf-8")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        if "x-cap-token-required" in body:
+            raise ListingBlocked("cap token required (HTTP 429)") from e
+        raise
 def fetch_player_records(cfg, token=None, now_ms=None):
     """amae-koromo player_records for cfg['account_id']. Returns normalized records.
     Raises ListingBlocked when every mirror refuses (e.g. cap token required)."""
