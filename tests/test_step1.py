@@ -47,3 +47,20 @@ def test_majsoul_normalize():
     assert r["my_score"] == 25000 and r["my_rank"] == 2
     assert r["paipu_url"] == "https://game.mahjongsoul.com/?paipu=fixture-uuid-1001_a12345678"
     assert [p["score"] for p in r["players"]] == [25000, 35000, 15000, 25000]
+
+def test_yostar_sign_construction():
+    import hashlib, json as _json
+    from mlc.majsoul import _yostar_sign
+    head = {"Region": "JP", "PID": "JP-MJ", "Channel": "web",
+            "Platform": "pc", "Version": "0.0.0", "Lang": "ja",
+            "DeviceID": "dummy-device", "UID": "123", "Token": "dummy",
+            "Time": 1700000000}
+    salt = "dummy-salt-for-test"
+    expected = hashlib.md5(
+        (_json.dumps(head, separators=(",", ":"), ensure_ascii=False)
+         + "{}" + salt).encode()).hexdigest().upper()
+    got = _yostar_sign(head, "{}", salt)
+    assert got == expected and len(got) == 32
+    # key order is significant: a reordered head must sign differently
+    reordered = dict(reversed(list(head.items())))
+    assert _yostar_sign(reordered, "{}", salt) != got

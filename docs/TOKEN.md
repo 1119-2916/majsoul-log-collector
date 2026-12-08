@@ -15,6 +15,14 @@
 
 雛形は `majsoul-secret.example.json`。読み込みと検証は `mlc/auth.py`（`python3 -m mlc.cli auth-check` で有無と妥当性だけ確認できる。値は出ない）。
 
+実際のファイルには上記に加えて、取得時の Head 全体（`source_head`）とその `sign`、および署名用の `salt` も保持している。
+
+## この資格情報の役割（2026-12-09 確定）
+
+- ここに保存する uid / token は、ゲームへ直接ログインするためのトークン**ではない**。そのまま使うと 109 ERR_OAUTH2_EXPIRED になる（旧実装の失敗）。
+- 正体は Yostar 側の交換用資格情報で、実行のたびに `POST https://jp-sdk-api.yostarplat.com/user/quick-login`（署名付き）へ投げて、新しい `Data.UserInfo.ID` / `Token` を払い出してもらう。その新トークンで WebSocket の oauth2Auth（type 21）以降を行う。詳細は docs/MAJSOUL_CLIENT.md。
+- つまり保存側が長寿命で、実行ごとにセッションが更新される。再取得は不要（Yostar 側で失効した場合を除く）。保存した uid / token は quick-login の応答値で上書きしない。
+
 ## （旧方式）ブラウザセッションから access_token を取り出す方法
 
 公式に「発行」する場所はない。自分のブラウザ版雀魂のログインセッションから取り出す。
@@ -40,5 +48,5 @@
 
 - トークンはログイン資格そのもの。他人に見せない、公開リポジトリに置かない。
 - muse へ渡すときはチャットに直接貼らず、安全な入力欄（Secure Vault）経由にする。
-- 保存先はこのリポジトリの `secrets/majsoul.token`（権限600、gitignore済み）。
-- 使えなくなったら（再ログイン等で失効したら）同じ手順で取り直す。
+- 保存先はこのリポジトリの `secrets/majsoul.json`（権限600、gitignore済み）。
+- 使えなくなったら（Yostar 側で失効したら）同じ手順で取り直す。

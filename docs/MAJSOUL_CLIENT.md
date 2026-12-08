@@ -1,92 +1,109 @@
 # Majsoul listing client — implementation & live verification (2026-12-09)
 
 Step 1's listing source `majsoul` is implemented in `mlc/majsoul.py` and
-wired into `mlc/cli.py` (the old `not_applicable` branch is gone).
-`data/index.json` records the honest live status of the last run.
+wired into `mlc/cli.py`. `data/index.json` records the honest live
+status of the last run. Scope is a one-time / on-demand run
+(`python3 -m mlc.cli step1`); no scheduled/recurring collection is set
+up or planned.
 
 ## Implementation
 
 - Deps live in the repo-local `.venv` (gitignored): `protobuf` +
   `websocket-client`. `mlc/majsoul.py` falls back to the `.venv`
-  site-packages, so the daily cron's system `python3 -m mlc.cli step1`
-  works unchanged.
+  site-packages, so a plain system `python3 -m mlc.cli step1` works.
 - No generated protobuf code is vendored: the client builds minimal
-  dynamic descriptors in code for the ~26 messages it uses, with field
-  numbers taken from the server's own current `liqi.json`. Before every
-  login it re-checks those numbers against the freshly fetched live
-  `liqi.json` (`_check_liqi`) and refuses to run on drift.
+  dynamic descriptors in code for the messages it uses, with field
+  numbers taken from the server's own current `liqi.json`. Before
+  every login it re-checks those numbers against the freshly fetched
+  live `liqi.json` (`_check_liqi`) and refuses to run on drift. One
+  exception: `ReqRequestConnection.platform` (string, id 6) is sent by
+  the live client but absent from the shipped `liqi.json`; it is
+  hardcoded and exempt from the drift check (without it the gateway
+  does not register the connection and every Lobby call fails with
+  error 151).
 - This VM's egress goes through an HTTP CONNECT proxy (`*_proxy` env);
-  the WebSocket connect passes those proxy options through. Values are
+  HTTP and WebSocket connects pass those options through. Values are
   never logged.
 - Credentials are loaded only via `mlc.auth.load_login_secret()`
-  (see docs/TOKEN.md). No secret value is printed, logged, or committed.
+  (see docs/TOKEN.md). No secret value is printed, logged, or
+  committed — including the fresh quick-login token, which exists only
+  in memory for the duration of a run.
 
-## Login flow (as implemented)
+## Login flow (as implemented, verified live)
 
-1. Discovery: `version.json` → `resversion*.json` → `config.json`
-   (player gateways) + the server's `liqi.json` for the drift check.
-   The legacy manifest version is used ONLY for endpoint discovery.
-2. Versions (three distinct ones — confusing them causes error 151):
-   - RPC resource version: fetched from MajsoulData's maintained
-     WebGL version JSON (observed `0.16.299` on 2026-12-09; pinned
-     fallback constant in code), sent as
-     `client_version_string = "WebGL_2022-<resource>"` and as
-     `client_version.resource`.
-   - Unity product version: read from the official game page's
-     `productVersion` (observed `4.0.18`), sent as `client_version.package`.
-3. Route handshake on the gateway from the secret:
-   `Route.requestConnection{type:1, route_id, timestamp (s), platform:"Web"}`
-   then `Route.heartbeat{platform:11}` (best effort) and
-   `Lobby.heatbeat`. The route_id is resolved from the gateway's own
-   `api/clientgate/routes` (jpgsbk ⇒ `jp-2`).
-   - **`platform` (field 6, string) is not in the shipped liqi.json** but
-     the live client sends it; without it the gateway does not register
-     the connection and every Lobby call is answered as if from an
-     outdated client (login → 151). Evidence: auto-naga's client, which
-     patches this field into its descriptor, plus the live runs below.
-   - `ResRequestConnection.result` was `1` in every observed run,
-     including the run where registration demonstrably took effect;
-     its semantics are undocumented and working clients ignore it, so
-     it is recorded in failure reasons but does not abort login.
-4. Yostar auth, variants tried once each on the one connection:
-   a) `oauth2Auth{type:22, code:<token>, uid}` → `oauth2Check` →
-      `oauth2Login` (the current flow per mahjong-bot);
-   b) `oauth2Check{type:22, access_token:<token>}` → `oauth2Login`
-      (direct access-token path);
-   c) same as (a) with legacy type 7.
-   `oauth2Login` carries the WebGL device payload, `tag:"jp"`,
-   `gen_access_token:false`. Then `loginBeat` + `loginSuccess`
-   (best effort).
-5. Listing: `Lobby.fetchGameRecordList{type:2 (RANK)}`, paginated by
-   30 up to `limit_per_run` (100). Records are normalized to the same
-   shape as the amae source (uuid, paipu URL with account_id,
-   start/end time, mode_id, own nickname/score/rank, players) and
-   merged into `data/games.jsonl` by the existing store.
+0. Discovery — everything derived live, nothing hardcoded:
+   - `version.json` → manifest `version` + `code`;
+     `index.html` → Unity `productVersion`;
+     `{code dir}/config.json` → gateway HTTP URLs + `yostar_sdk_4_pid`;
+     `resversion{version}.json` → `res/proto/liqi.json` prefix → the
+     server's `liqi.json` (drift check above).
+   - RPC resource version: taken from `cfg["resource_version"]` if
+     set, else MajsoulData's maintained snapshot, else the built-in
+     default `0.16.213`. (Three distinct version values exist —
+     manifest, product/package, RPC resource — and confusing them, or
+     using a wrong oauth type, surfaces as lobby error 151.)
+1. Yostar quick-login (HTTP): `POST
+   https://jp-sdk-api.yostarplat.com/user/quick-login`, body `{}`,
+   `Authorization` header = compact JSON `{"Head": …, "Sign": …}`.
+   Head key order is significant: Region, PID, Channel, Platform,
+   Version, Lang, DeviceID, UID, Token, Time. Sign = uppercase MD5 of
+   `JSON(Head) + JSON(body) + salt`. The salt is a constant shipped in
+   the official Yostar SDK (reproduced in the open-source Soulless
+   client); it is not hardcoded in this repo — it is read from
+   `secrets/majsoul.json` (field `salt`) and the client fails cleanly
+   if absent. The construction was verified offline against the
+   captured Head/Sign pair in the secret file before any live call
+   (exact match).
+   The response returns a FRESH `Data.UserInfo.ID` / `Token` on every
+   run. The stored uid/token are exchange credentials only — the
+   stored token used directly as a game access token is rejected
+   (109 ERR_OAUTH2_EXPIRED, the previous implementation's failure) —
+   and they are never overwritten with the response values.
+2. Gateway selection: `GET {gateway}/api/clientgate/routes
+   ?platform=Web&version=…&lang=jp&randv=…` → `data.routes[]`
+   `{id, domain}`; connect `wss://{domain}/gateway` (Origin
+   `https://game.mahjongsoul.com`, no compression). Routes are tried
+   in server order, one login pass each, no retry loop.
+3. Route handshake: `Route.requestConnection {type:1, route_id,
+   timestamp, platform:"Web"}`, `Route.heartbeat {delay:0,
+   no_operation_counter:0, platform:11, network_quality:0}`, then
+   `Lobby.heatbeat`. Without registration the lobby answers auth
+   calls with error 151.
+4. `Lobby.oauth2Auth {type:21, code: fresh Token, uid: fresh ID,
+   client_version_string}` → `access_token`;
+   `Lobby.oauth2Check {type:21, access_token}` → `has_account`
+   (false = wrong-server account; the client stops);
+   `Lobby.oauth2Login {type:21, access_token, device, random_key,
+   client_version {package: productVersion, resource:
+   "<resource>.W"}, client_version_string:
+   "WebGL_2022-<resource>", currency_platforms: [1,3,5,9,12],
+   tag: "jp"}`. Per-request timeout 15s; one login per run.
+5. `Lobby.loginBeat` / `Lobby.loginSuccess` (best effort), then
+   `Lobby.fetchGameRecordList {type: 2 (RANK)}` paginated by 30 up to
+   the configured limit (100). Records are normalized to the same
+   shape as the amae source (uuid, paipu URL, times, mode, own
+   nickname/score/rank, players) and merged by uuid into
+   `data/games.jsonl`.
 
-## Live verification (2026-12-09, 6 connections total, no retries)
+## Live verification (2026-12-09)
 
-- Attempts with a stale version string and no route registration:
-  every auth call → **151** (the generic "outdated client" answer).
-- After the version fixes, `requestConnection` was isolated as the
-  failing step (nonzero `result`, auth still 151).
-- Final run, with the `platform` field added: the 151 wall is gone.
-  The server reached the credential stage and answered precisely:
-  - `oauth2Auth` (type 22 and type 7) → **110 ERR_OAUTH2_FAILED**
-  - `oauth2Check` (type 22, stored token as access token) →
-    **109 ERR_OAUTH2_EXPIRED**
-- Conclusion: the client implementation is correct up to credential
-  validity; **the stored token is expired**. It was captured at
-  2026-12-09 00:48 JST and already expired when tested under an hour
-  later — these tokens appear to be short-lived and/or bound to the
-  capturing client session. Listing therefore stays `blocked` in
-  `data/index.json` with the exact server errors recorded.
-
-## To unblock
-
-Capture a **fresh** login token while logged in to the web client and
-replace `secrets/majsoul.json` (same procedure as docs/TOKEN.md),
-then run `python3 -m mlc.cli step1` promptly — ideally within the
-same client session. No code change is needed. The daily cron will
-pick the source up automatically; expect it to report `blocked`
-(109/110) again whenever the stored token has aged out, which is the
-honest status until a longer-lived login route exists.
+- Sign gate: recomputed Sign from the stored `source_head` + `salt`
+  reproduced the stored `sign` exactly (offline, before live calls).
+- Quick-login: HTTP 200, fresh ID/Token issued; the fresh ID matched
+  the stored Yostar UID.
+- Full run: `python3 -m mlc.cli step1` → listing `ok`, fetched 100,
+  added 100, duplicates 0, total 100, ~19s end to end. One earlier
+  attempt had failed at the quick-login HTTP call with a transient
+  timeout; the retry succeeded in under a second.
+- Identity note: the account these credentials log into is game
+  account_id **103101147**, nickname **PlateUp!** — it is a player in
+  all 100 collected records, and own rank/score were computed for it
+  in every record. This differs from the `account_id`/`nickname`
+  previously recorded in the local config (82342223 /
+  user35400222664, from the initial setup); the local (gitignored)
+  `config.json` and the `paipu_url` suffixes in `data/games.jsonl`
+  were corrected to the verified login identity. Record dates span
+  2026-11-22 .. 2026-12-07; modes seen: 2, 5, 6, 17.
+- Because quick-login mints a fresh session token on every run from
+  the stored Yostar credentials, the stored credentials are the
+  long-lived part: re-running step1 later needs no re-capture.

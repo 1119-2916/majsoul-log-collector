@@ -6,27 +6,39 @@ secrets/majsoul.json (via mlc.auth), and lists the account's own ranked
 game records via Lobby.fetchGameRecordList. Records are normalized to the
 same shape as mlc.listing.normalize (the amae-koromo source).
 
-Login flow (checked against live server config + liqi.json on 2026-12-09,
-and against amae-koromo-scripts / Soulless / InjusticeJudge):
-  1. GET game.mahjongsoul.com/version.json + resversion -> liqi.json prefix
-  2. GET liqi.json -> verify the Lobby methods and field numbers used here
-     (fail loudly on protocol drift instead of sending garbage)
-  3. WSS connect to the gateway from the secret
-  4. Route handshake: Route.requestConnection + Route.heartbeat, then
-     Lobby.heatbeat (without the route handshake the lobby answers auth
-     calls with error 151 — mahjong-bot PROTOCOL.md, 2026)
-  5. Yostar login (oauth type 22): oauth2Auth -> oauth2Check ->
-     oauth2Login; variants: stored token used directly at oauth2Check,
-     and the classic type 7 oauth2Auth flow
-  6. Lobby.loginBeat + Lobby.loginSuccess
-  7. fetchGameRecordList{start, count, type=2 (RANK)} paginated
+Login flow (working flow, verified live 2026-12-09; the Yostar SDK
+signing construction follows the public Soulless reimplementation):
+  1. Discovery (all values derived live, nothing hardcoded):
+     version.json -> version + code; index.html -> productVersion;
+     {code}/config.json -> gateway hosts + Yostar PID;
+     resversion{version}.json -> liqi.json prefix
+  2. GET liqi.json -> verify the Lobby methods and field numbers used
+     here (fail loudly on protocol drift instead of sending garbage)
+  3. Yostar quick-login (HTTP): POST jp-sdk-api.yostarplat.com
+     /user/quick-login with a signed Authorization header built from the
+     stored Yostar uid/token/device_id. The stored token is NOT a game
+     access token (using it as one yields 109 ERR_OAUTH2_EXPIRED); the
+     quick-login exchange returns a FRESH UserInfo ID + Token per run,
+     so the stored Yostar credentials are the long-lived part.
+  4. Gateway selection: GET {gateway}/api/clientgate/routes -> pick a
+     wss://{domain}/gateway endpoint from the returned list
+  5. WSS connect (Origin https://game.mahjongsoul.com), Route handshake:
+     Route.requestConnection + Route.heartbeat, then Lobby.heatbeat
+     (without the route handshake the lobby answers auth calls with
+     error 151 — mahjong-bot PROTOCOL.md, 2026)
+  6. oauth2Auth{type 21, code: fresh Token, uid: fresh ID} ->
+     access_token; oauth2Check{type 21} -> oauth2Login{type 21}
+  7. Lobby.loginBeat + Lobby.loginSuccess
+  8. fetchGameRecordList{start, count, type=2 (RANK)} paginated
 
 Secret values are never printed or logged. Only statuses/counts leave here.
 """
+import hashlib
 import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 import uuid as uuidlib
@@ -41,12 +53,22 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 # reject every auth call with error 151). Maintained snapshot:
 RESOURCE_VERSION_URL = ("https://raw.githubusercontent.com/4n3u/MajsoulData/"
                         "main/data/client/docs_version/version.json")
-FALLBACK_RESOURCE_VERSION = "0.16.299"  # read from MajsoulData on 2026-12-09
-OAUTH_YOSTAR_SESSION = 22
-OAUTH_YOSTAR = 7
+FALLBACK_RESOURCE_VERSION = "0.16.213"  # default; cfg["resource_version"] overrides
+OAUTH_YOSTAR_QUICK = 21  # oauth type for a Yostar quick-login session
+QUICK_LOGIN_URL = "https://jp-sdk-api.yostarplat.com/user/quick-login"
+FALLBACK_SDK_VERSION = "4.16.2"  # Yostar SDK version (Soulless snapshot)
+# Yostar SDK request signing: Sign = uppercase MD5(JSON(Head) +
+# JSON(body) + salt), compact JSON, Head key order Region, PID,
+# Channel, Platform, Version, Lang, DeviceID, UID, Token, Time. The
+# salt is a constant shipped in the official SDK (reproduced in the
+# open-source Soulless client, lib/soulless/auth/yostar.ex) but is NOT
+# hardcoded here: it is read from secrets/majsoul.json ("salt" field)
+# via mlc.auth, and the client fails cleanly if it is absent. The
+# construction was verified locally against a captured Head/Sign pair
+# before any live use (see docs/MAJSOUL_CLIENT.md).
 RECORD_TYPE_RANK = 2  # MajsoulPaipuAnalyzer TYPES: 0 ALL, 1 FRIEND, 2 RANK, 4 MATCH, 100 COLLECT
 PAGE_SIZE = 30
-RPC_TIMEOUT = 20
+RPC_TIMEOUT = 15
 
 
 class MajsoulError(Exception):
@@ -253,7 +275,7 @@ def _get_json(url):
 
 
 def _discover():
-    """Return (liqi_json dict, legacy manifest version).
+    """Return (liqi_json dict, legacy manifest version, config dict).
 
     The manifest version is used ONLY for endpoint discovery
     (resversion/config/routes), never as an RPC version."""
@@ -262,7 +284,104 @@ def _discover():
     res = _get_json(f"{BASE}resversion{version}.json")
     prefix = res["res"]["res/proto/liqi.json"]["prefix"]
     liqi = _get_json(f"{BASE}{prefix}/res/proto/liqi.json")
-    return liqi, version
+    code_dir = (ver.get("code") or "").split("/")[0]
+    config = _get_json(f"{BASE}{code_dir}/config.json") if code_dir else {}
+    return liqi, version, config
+
+
+def _randv():
+    """clientgate cache-buster, mirroring the web client's
+    Date.now() + floor(random * Date.now()) construction."""
+    import random
+    now_ms = int(time.time() * 1000)
+    return str(now_ms + int(random.random() * now_ms))
+
+
+def _discover_routes(config, version):
+    """Return [(route_id, wss_url), ...] from the clientgate routes list
+    of the first reachable gateway in config.json (ordered as the
+    server orders them). Raises MajsoulError if no gateway answers."""
+    gateways = []
+    for ip in config.get("ip") or []:
+        for gw in ip.get("gateways") or []:
+            if gw.get("url"):
+                gateways.append(gw["url"])
+    errors = []
+    for gw in gateways:
+        try:
+            data = _get_json(
+                f"{gw}/api/clientgate/routes?platform=Web"
+                f"&version={version}&lang=jp&randv={_randv()}")
+        except MajsoulError as e:
+            errors.append(str(e))
+            continue
+        routes = (data.get("data") or {}).get("routes") or []
+        out = []
+        for r in sorted(routes, key=lambda r: r.get("order", 0)):
+            if r.get("ssl") and r.get("domain") and r.get("id"):
+                host = r["domain"].split(":")[0]
+                out.append((r["id"], f"wss://{host}/gateway"))
+        if out:
+            return out
+        errors.append("routes list empty")
+    raise MajsoulError("clientgate routes discovery failed: "
+                       + "; ".join(errors))
+
+
+# --------------------------------------------------------- quick-login
+def _yostar_sign(head, body_str, salt):
+    """Yostar SDK Authorization Sign for a Head dict + raw body string.
+    Key order of `head` is significant: Region, PID, Channel, Platform,
+    Version, Lang, DeviceID, UID, Token, Time (insertion order)."""
+    head_str = json.dumps(head, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.md5(
+        (head_str + body_str + salt).encode("utf-8")).hexdigest().upper()
+
+
+def _quick_login(secret, pid, sdk_version):
+    """Exchange the stored Yostar credentials for a fresh session via
+    /user/quick-login. Returns (user_id str, fresh token). The fresh
+    values are secrets too: never logged, only passed to oauth2Auth.
+    The stored uid/token are NOT overwritten with the response."""
+    salt = secret.get("salt")
+    if not salt:
+        raise MajsoulError(
+            "sign salt not set in secrets/majsoul.json (\"salt\" field)")
+    stored_head = secret.get("source_head") or {}
+    head = {
+        "Region": stored_head.get("Region", "JP"),
+        "PID": pid or stored_head.get("PID", "JP-MJ"),
+        "Channel": stored_head.get("Channel", "web"),
+        "Platform": stored_head.get("Platform", "pc"),
+        "Version": sdk_version,
+        "Lang": stored_head.get("Lang", "ja"),
+        "DeviceID": secret["device_id"],
+        "UID": str(secret["uid"]),
+        "Token": secret["token"],
+        "Time": int(time.time()),
+    }
+    body_str = "{}"
+    auth = json.dumps(
+        {"Head": head, "Sign": _yostar_sign(head, body_str, salt)},
+        separators=(",", ":"), ensure_ascii=False)
+    req = urllib.request.Request(
+        QUICK_LOGIN_URL, data=body_str.encode("utf-8"), method="POST",
+        headers={"User-Agent": UA, "Content-Type": "application/json",
+                 "Authorization": auth})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            resp = json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        raise MajsoulError(
+            f"quick-login request failed ({type(e).__name__})") from e
+    if resp.get("Code") != 200:
+        raise MajsoulError(
+            f"quick-login rejected: Code={resp.get('Code')} "
+            f"Msg={resp.get('Msg')!r}")
+    info = (resp.get("Data") or {}).get("UserInfo") or {}
+    if info.get("ID") is None or not info.get("Token"):
+        raise MajsoulError("quick-login response missing UserInfo ID/Token")
+    return str(info["ID"]), info["Token"]
 
 
 def _resource_version():
@@ -352,6 +471,7 @@ class _Conn:
         try:
             self._ws = websocket.create_connection(
                 url, header={"User-Agent": UA}, timeout=RPC_TIMEOUT,
+                origin="https://game.mahjongsoul.com",
                 **_proxy_opts())
         except Exception as e:
             raise MajsoulError(
@@ -453,10 +573,12 @@ def _has_any(msg):
 
 # ----------------------------------------------------------------- login
 _DEVICE = {
-    "platform": "pc", "hardware": "pc", "os": "windows", "os_version": "win11",
-    "is_browser": True, "software": "Chrome", "sale_platform": "web",
-    "screen_width": 1920, "screen_height": 1080, "user_agent": UA,
-    "screen_type": 1,
+    "platform": "pc", "hardware": "pc", "os": "linux",
+    "os_version": "linux", "is_browser": True, "software": "Chrome",
+    "sale_platform": "web", "screen_width": 1920, "screen_height": 1080,
+    "user_agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"),
+    "screen_type": 2,
 }
 
 
@@ -470,7 +592,7 @@ def _oauth2_login(conn, oauth_type, token_value, cvs, client_version):
         "type": oauth_type, "access_token": token_value, "reconnect": False,
         "device": _DEVICE, "random_key": str(uuidlib.uuid4()),
         "client_version": client_version, "gen_access_token": False,
-        "currency_platforms": [1, 4, 5, 9, 12], "version": 0,
+        "currency_platforms": [1, 3, 5, 9, 12], "version": 0,
         "client_version_string": cvs, "tag": "jp"})
     _err(resp, "oauth2Login")
     if not resp.account_id:
@@ -478,80 +600,41 @@ def _oauth2_login(conn, oauth_type, token_value, cvs, client_version):
     return resp.account_id
 
 
-def _route_id(gateway_url, version):
-    """Resolve the Route id for the gateway host via clientgate/routes."""
-    host = urllib.parse.urlparse(gateway_url).hostname or ""
-    try:
-        data = _get_json(
-            f"https://{host}/api/clientgate/routes?platform=Web&version={version}")
-        for r in (data.get("data") or {}).get("routes") or []:
-            if (r.get("domain") or "").split(":")[0] == host and r.get("ssl"):
-                return r["id"]
-    except MajsoulError:
-        pass
-    return host.split(".")[0]
+def _login(conn, route_id, fresh_uid, fresh_token, cvs, client_version):
+    """Return the logged-in account_id on an open connection.
 
-
-def _login(conn, secret, cvs, client_version, version):
-    """Return the logged-in account_id.
-
-    Current-client sequence (mahjong-bot PROTOCOL.md, 2026): Route
-    handshake first — without it the lobby answers auth calls with
-    error 151 — then the Yostar flow. Variants tried once each, in
-    order, on this single connection; every failure is recorded.
-      a) oauth2Auth{type 22} -> oauth2Check -> oauth2Login (type 22)
-      b) oauth2Check -> oauth2Login with the stored token directly (22)
-      c) oauth2Auth{type 7} -> oauth2Check -> oauth2Login (type 7)
-    """
-    import time as _time
-    gateway = secret.get("gateway") or ""
+    Route handshake first — without it the lobby answers auth calls
+    with error 151 (mahjong-bot PROTOCOL.md, 2026) — then the Yostar
+    quick-login session flow (oauth type 21): oauth2Auth with the FRESH
+    ID/Token from /user/quick-login -> oauth2Check -> oauth2Login."""
     resp = conn.call("Route.requestConnection", {
-        "type": 1, "route_id": _route_id(gateway, version),
-        "timestamp": int(_time.time()), "platform": "Web"})
+        "type": 1, "route_id": route_id,
+        "timestamp": int(time.time()), "platform": "Web"})
     _err(resp, "Route.requestConnection")
     # result semantics are undocumented (auto-naga's working client checks
-    # only error.code), so a nonzero result is recorded and surfaced with
-    # any later auth failure instead of aborting the login outright.
-    route_note = f"requestConnection result={resp.result}" if resp.result else ""
+    # only error.code), so a nonzero result does not abort the login.
     try:
-        conn.call("Route.heartbeat", {"platform": 11})
+        conn.call("Route.heartbeat", {
+            "delay": 0, "no_operation_counter": 0, "platform": 11,
+            "network_quality": 0})
     except MajsoulError:
         pass  # best effort only
     conn.call("Lobby.heatbeat", {"no_operation_counter": 0})
-
-    def attempt(label, oauth_type, use_auth, token_value):
-        if use_auth:
-            r = conn.call("Lobby.oauth2Auth", {
-                "type": oauth_type, "code": token_value,
-                "uid": str(secret["uid"]), "client_version_string": cvs})
-            _err(r, f"oauth2Auth[{label}]")
-            if not r.access_token:
-                raise MajsoulError(
-                    f"oauth2Auth[{label}]: empty access_token in response")
-            token_value = r.access_token
-        return _oauth2_login(conn, oauth_type, token_value, cvs,
-                             client_version)
-
-    errors = []
-    for label, otype, use_auth in (("22/auth", OAUTH_YOSTAR_SESSION, True),
-                                   ("22/direct", OAUTH_YOSTAR_SESSION, False),
-                                   ("7/auth", OAUTH_YOSTAR, True)):
+    r = conn.call("Lobby.oauth2Auth", {
+        "type": OAUTH_YOSTAR_QUICK, "code": fresh_token,
+        "uid": fresh_uid, "client_version_string": cvs})
+    _err(r, "oauth2Auth")
+    if not r.access_token:
+        raise MajsoulError("oauth2Auth: empty access_token in response")
+    account_id = _oauth2_login(conn, OAUTH_YOSTAR_QUICK, r.access_token,
+                               cvs, client_version)
+    for m, fields in (("Lobby.loginBeat", {"contract": uuidlib.uuid4().hex}),
+                      ("Lobby.loginSuccess", {})):
         try:
-            account_id = attempt(label, otype, use_auth, secret["token"])
-        except MajsoulError as e:
-            errors.append(f"{label}: {e}")
-            continue
-        for m, fields in (("Lobby.loginBeat",
-                           {"contract": uuidlib.uuid4().hex}),
-                          ("Lobby.loginSuccess", {})):
-            try:
-                conn.call(m, fields)
-            except MajsoulError:
-                pass  # post-login notifications are best effort
-        return account_id
-    raise MajsoulError("majsoul login failed: "
-                       + ("; ".join(filter(None, [route_note])) + ": " if route_note else "")
-                       + " | ".join(errors))
+            conn.call(m, fields)
+        except MajsoulError:
+            pass  # post-login notifications are best effort
+    return account_id
 
 
 # -------------------------------------------------------------- normalize
@@ -599,18 +682,63 @@ def fetch_game_records(cfg):
     from . import auth
     _load_deps()
     secret = auth.load_login_secret()
-    liqi, version = _discover()
+    liqi, version, config = _discover()
     _check_liqi(liqi)
-    resource = _resource_version()
+    # cfg["resource_version"] wins; otherwise the MajsoulData snapshot;
+    # otherwise FALLBACK_RESOURCE_VERSION. A stale resource version (or
+    # a wrong oauth type) surfaces as lobby error 151 at login.
+    resource = cfg.get("resource_version") or _resource_version()
     cvs = f"WebGL_2022-{resource}"
-    client_version = {"resource": resource}
-    product = _product_version() or (secret.get("source_head") or {}).get("Version")
+    product = _product_version()
+    client_version = {"resource": resource + ".W"}
     if product:
         client_version["package"] = product
-    limit = cfg.get("limit_per_run", 100)
-    conn = _Conn(secret.get("gateway") or auth.DEFAULT_GATEWAY)
+    stored_head = secret.get("source_head") or {}
+    sdk_version = stored_head.get("Version") or FALLBACK_SDK_VERSION
+    pid = config.get("yostar_sdk_4_pid") or stored_head.get("PID")
+    fresh_uid, fresh_token = _quick_login(secret, pid, sdk_version)
     try:
-        account_id = _login(conn, secret, cvs, client_version, version)
+        endpoints = _discover_routes(config, version)
+    except MajsoulError:
+        endpoints = []
+    if not endpoints:
+        # Fallback: the gateway recorded with the secret; resolve its
+        # route id from that host's own routes list.
+        gw = secret.get("gateway") or auth.DEFAULT_GATEWAY
+        host = urllib.parse.urlparse(gw).hostname or ""
+        route_id = None
+        try:
+            data = _get_json(
+                f"https://{host}/api/clientgate/routes?platform=Web"
+                f"&version={version}&lang=jp&randv={_randv()}")
+            for r in (data.get("data") or {}).get("routes") or []:
+                if (r.get("domain") or "").split(":")[0] == host:
+                    route_id = r.get("id")
+                    break
+        except MajsoulError:
+            pass
+        if not route_id:
+            raise MajsoulError("no gateway endpoint could be resolved")
+        endpoints = [(route_id, gw)]
+    limit = cfg.get("limit_per_run", 100)
+    conn = None
+    account_id = None
+    errors = []
+    for route_id, ws_url in endpoints[:2]:
+        candidate = None
+        try:
+            candidate = _Conn(ws_url)
+            account_id = _login(candidate, route_id, fresh_uid,
+                                fresh_token, cvs, client_version)
+            conn = candidate
+            break
+        except MajsoulError as e:
+            errors.append(f"{route_id}: {e}")
+            if candidate is not None:
+                candidate.close()
+    if conn is None:
+        raise MajsoulError("majsoul login failed: " + " | ".join(errors))
+    try:
         records = []
         start = 0
         while len(records) < limit:

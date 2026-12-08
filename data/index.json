@@ -1,16 +1,18 @@
 {
-  "total": 0,
+  "total": 100,
   "last_run": {
-    "ran_at": 1796746510,
+    "ran_at": 1796747052,
     "listing": {
-      "status": "blocked",
-      "reason": "majsoul login failed: requestConnection result=1: 22/auth: oauth2Auth[22/auth]: server error code 110 (ERR_OAUTH2_FAILED) | 22/direct: oauth2Check: server error code 109 (ERR_OAUTH2_EXPIRED) | 7/auth: oauth2Auth[7/auth]: server error code 110 (ERR_OAUTH2_FAILED)"
+      "status": "ok",
+      "fetched": 100,
+      "added": 100,
+      "duplicates": 0
     },
     "inbox": {
       "found": 0,
       "added": 0,
       "duplicates": 0
     },
-    "total": 0
+    "total": 100
   }
 }

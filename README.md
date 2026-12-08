@@ -1,12 +1,12 @@
 # majsoul-log-collector
 
-雀魂（Mahjong Soul）の試合ログを毎日定時に収集し、重複を除去して貯めるためのリポジトリ。
+雀魂（Mahjong Soul）の試合ログを収集し、重複を除去して貯めるためのリポジトリ。
 
 ## 仕組み（予定パイプライン）
 
 1. 収集: 対象プレイヤーの直近の試合ログを最大100件取得し、`inbox/` に JSON / JSONL で置く
 2. 重複除去: `scripts/collect.py` が試合ID（uuid）単位で既存の `data/games.jsonl` と照合し、新規分だけを追加する
-3. 保存: 結果をこのリポジトリに commit / push する（毎日定時に定期実行）
+3. 保存: 結果をこのリポジトリに commit / push する
 
 ## 使い方（取り込み部分）
 
@@ -18,11 +18,8 @@ python3 scripts/collect.py
 
 ## 未確定事項
 
-- 対象アカウントのプレイヤーID（未提供。`config.example.json` を参照）
-- 収集に使う Chrome 拡張の正確な名前 / ストアURL と、そのエクスポート形式
-  - 既知の拡張（雀魂牌譜検討サポーター等）は牌譜閲覧画面で単局を変換するもので、「IDを渡して100件一括収集」とは挙動が異なるため、同定が必要
-  - Chrome 拡張は利用者本人の Chrome プロファイル上でしか動かず、サーバー側の定期実行（cron）からは直接起動できない。そのため定期実行では、拡張が裏で叩いている取得元（公開API等）をスクリプトで再現する方式を第一候補とする
-- 定期実行の時刻
+- 収集方式は確定済み: Chrome 拡張は使わず、雀魂自身の Lobby API をスクリプトで直接叩く（docs/MAJSOUL_CLIENT.md）
+- 実行は都度手動（ワンタイム）で行う。定期実行はしない
 
 ## 注意
 
@@ -39,6 +36,6 @@ python3 -m mlc.cli status    # 現在の件数
 python3 tests/test_step1.py  # 基本テスト（pytest でも可）
 ```
 
-- 一覧取得は amae-koromo `player_records`（要: 数値の account_id）。現在は mirror が Cap トークンを要求するため、トークンが無いと `listing.status = blocked` と正直に記録して止まる（`data/index.json` に理由が残る）。トークンは `secrets/cap_token` か環境変数 `MLC_CAP_TOKEN` に置く（commit しない）。
+- 一覧取得は雀魂自身の Lobby API `fetchGameRecordList`（`mlc/majsoul.py`）。Yostar quick-login で実行ごとに新しいセッションを払い出してログインする（docs/MAJSOUL_CLIENT.md）。資格情報は `secrets/majsoul.json`（commit しない）。amae-koromo 経由の一覧は銀の間を対象外とするため不採用。
 - inbox/ に牌譜URL一覧（.txt）や JSON/JSONL を置けば、一覧に載らない対局も同じ重複除去で取り込める。
-- 毎日 06:12 JST に定期実行し、変化があれば自動で commit / push する。
+- 実行はワンタイム/都度手動のみ。定期実行（cron 等）は設定していない。
