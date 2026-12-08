@@ -126,5 +126,75 @@ decoded head matches the requested uuid. The same run's listing
 reported fetched 100 / added 0 / duplicates 100 (dedup against the
 earlier collection), route `jp-1`, client_version_string
 `WebGL_2022-0.16.299`, ~18s total. The Epsilon reviewer check
-(P0 step 4) is out of scope for this run — the reviewer is not
-deployed on this VM.
+(P0 step 4) followed in a later run — see the next section.
+
+## P0 step 4 — Epsilon reviewer check (2026-12-09)
+
+Verified that the reviewer reads the saved `.bin`. **P0 criterion
+met** (details below).
+
+### Why the reviewer is the official release jar, not a source build
+
+- Reference source: `KoutaChan/Epsilon` cloned at commit
+  `107d297de7495ccc34b1bea1c05ca1691a89c0bc` (kept outside this repo
+  under `~/workspace/epsilon-runtime/`).
+- This VM's egress proxy stalls Java TLS (ClientHello sent, no
+  ServerHello) while curl works fine, so Maven dependencies were
+  pre-seeded with curl into `~/.m2/repository` and the build was run
+  offline (~170 artifacts over ~91 loop iterations; local repo
+  ~18 MB). Plugin and dependency resolution completed this way.
+- The source build then hit a hard blocker: Epsilon compiles against
+  the author's DJL fork (`ai.djl` / `ai.djl.pytorch`
+  `0.40.7-rocm-SNAPSHOT`), published only to GitHub Packages.
+  GitHub Packages requires a token with `read:packages` scope; the
+  token available in this environment does not have it (HTTP 401).
+  Substituting upstream DJL releases (0.41.0 / 0.40.0) does not
+  work: the fork adds engine APIs (`PtEvent`, `PtStream`,
+  `PtMemoryStats`, …) that `epsilon-agent` uses and upstream does
+  not have, so compilation fails.
+- Route taken: the official Epsilon release `epsilon-prism-v760`
+  ships `Epsilon-AI-Reviewer-Setup-win-x64.exe`, whose SHA256 was
+  verified against the release's `SHA256SUMS.txt`. The installer
+  bundles the shaded reviewer jar (`Main-Class:
+  com.epsilon.reviewer.Main`, fork DJL included); that jar was
+  extracted and is what runs here, on Temurin JDK 21.0.13.1+2
+  (tarball on the persistent volume — the apt-installed JDK was
+  wiped by an environment restart). The installer's Windows
+  natives are not used; record loading does not need them.
+
+### Run setup
+
+- Catalog: the release jar rejects the newer source format
+  (`defaultModels` unknown field), so the release's own bundled
+  catalog format is used (`defaultModel`, per-model `sha256`).
+  Model: `epsilon-prism`, revision `v760`, device cpu. The
+  checkpoint is byte-identical (weights/model hashes) to the
+  separately downloaded `epsilon-prism-v760` model whose SHA256 was
+  verified in the earlier run.
+- This release's CLI takes the options directly (no `serve`
+  subcommand — that syntax belongs to the newer source):
+  `java -jar epsilon-reviewer.jar --host 127.0.0.1 --port 8080
+  --origin http://127.0.0.1:8080 --models <catalog> --data-dir
+  <dir>`, started in the background with nohup. The owner key is in
+  `secrets/reviewer_owner.key` (mode 600, gitignored) and is sent
+  as the `epsilon_reviewer_owner` cookie; its value is never logged
+  or committed.
+
+### Results
+
+- `GET /api/models` → 200: `epsilon-prism` v760 listed with
+  `"available": true`.
+- `POST /api/records` with the saved
+  `data/raw/261208-526a9e7e-….bin` (49,225 bytes) → **HTTP 200 in
+  ~1 s**; response `record.source` = **`majsoul`**,
+  `record.names` = **4 names**, and the account's own nickname
+  (PlateUp!) is among them. Criterion from the P0 doc §4 is met;
+  with this, all P0 items are verified.
+- Disk: the runtime tree (`~/workspace/epsilon-runtime`, incl. JDK,
+  installer, extracted app, Maven cache) is ~1.6 GB on the home
+  volume (150 GB, ~5% used); the root overlay (7.5 GB) is at ~3%.
+- Persistence: the reviewer process runs under nohup on this VM
+  only. It does **not** survive VM replacement and must be
+  relaunched (a `run-reviewer.sh` sits in the runtime dir). All
+  reviewer artifacts live outside this repo; nothing from
+  `secrets/`, `data/raw/`, or the runtime tree is committed.
