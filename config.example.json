@@ -1,0 +1,5 @@
+{
+  "player_id": "PUT_YOUR_MAJSOUL_PLAYER_ID_HERE",
+  "limit_per_run": 100,
+  "note": "Copy to config.json (gitignored) and fill in the player ID. Never commit credentials or tokens."
+}
