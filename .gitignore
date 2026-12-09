@@ -6,3 +6,6 @@ secrets/
 .venv/
 data/results/
 data/review_progress.json
+logs/
+data/fetch_slow.pid
+data/fetch_stop.json

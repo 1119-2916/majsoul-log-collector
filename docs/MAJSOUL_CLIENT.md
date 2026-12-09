@@ -131,6 +131,24 @@ earlier collection), route `jp-1`, client_version_string
 `WebGL_2022-0.16.299`, ~18s total. The Epsilon reviewer check
 (P0 step 4) followed in a later run — see the next section.
 
+## Slow fetch daemon — 1 record per 10 minutes (2026-12-09)
+
+After the batch runs, the user chose the gentlest possible pace for
+the remaining records: `scripts/fetch_slow.py` is a standalone
+daemon (no agent per fetch) that takes ONE `fetchGameRecord` every
+600 s, keeping the session alive with `Lobby.heatbeat` every ~45 s.
+At most 100 fetches per login (P0 rule); the next session starts
+after a normal 600 s wait, so the remaining 196 records take ~33 h.
+New `.bin` files are committed + pushed (data/raw/ only) after
+every 10 records. A transport drop just ends the session and the
+daemon resumes after the wait; a restriction signal (429 /
+throttling, error 151 after login, auth rejection, ≥3 consecutive
+fetch errors, connection refusals, or a login failure at session
+start) writes `data/fetch_stop.json` and stops the daemon for
+good. An hourly goal-owned watchdog cron restarts the daemon if
+the VM was replaced, and reports a stop marker or completion
+(198/198) to the user.
+
 ## P0 step 4 — Epsilon reviewer check (2026-12-09)
 
 Verified that the reviewer reads the saved `.bin`. **P0 criterion
