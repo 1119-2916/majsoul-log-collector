@@ -117,8 +117,11 @@ same login session and saves the record for later analysis:
 data: <encoded ResGameRecord>}` (if `data` is empty and `data_url`
 is present, the payload is downloaded into `data` first; response
 frames on the wire leave the Wrapper name empty, so the wrapper is
-always re-encoded with the name set). `data/raw/` is gitignored —
-raw records contain other players' play and are never committed.
+always re-encoded with the name set). Since the 2026-12-09 rule
+revision (see DESIGN.md), `data/raw/` is committed to this repo:
+a .bin can only be obtained by connecting to Majsoul with the
+account's own credentials, and the files are small (~50 KB each,
+~15 KB gzipped). Analysis results stay local.
 
 Verified live for uuid `261208-526a9e7e-…`: saved 49,225 bytes
 (48,778 bytes of record data, delivered inline, no `data_url`);
@@ -197,4 +200,5 @@ met** (details below).
   only. It does **not** survive VM replacement and must be
   relaunched (a `run-reviewer.sh` sits in the runtime dir). All
   reviewer artifacts live outside this repo; nothing from
-  `secrets/`, `data/raw/`, or the runtime tree is committed.
+  `secrets/` or the runtime tree is committed (`data/raw/` is
+  committed per the 2026-12-09 rule revision).
