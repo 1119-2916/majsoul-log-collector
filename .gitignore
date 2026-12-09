@@ -5,3 +5,5 @@ config.json
 secrets/
 .venv/
 data/raw/
+data/results/
+data/review_progress.json

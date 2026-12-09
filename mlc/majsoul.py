@@ -725,10 +725,70 @@ def fetch_one_record(conn, game_uuid, cvs):
     return f"data/raw/{game_uuid}.bin", len(raw)
 
 
-def fetch_game_records(cfg, p0_uuid=None, info_out=None):
-    """Log in and return up to cfg['limit_per_run'] normalized records
-    (newest first). Raises MajsoulError / auth.SecretMissing /
-    auth.SecretInvalid with non-secret reasons."""
+# Interval between fetchGameRecord calls in one run. Originally 3 s
+# (P0 doc); the user raised it to 60 s on 2026-12-09 — be gentle with
+# the game server. At 60 s a full 100-fetch run takes ~100 minutes.
+FETCH_INTERVAL_SEC = 60
+
+
+def fetch_raw_batch(cfg, uuids, on_result=None, info_out=None,
+                    delay=FETCH_INTERVAL_SEC):
+    """One login session; fetch raw records for `uuids` in order
+    (P0 doc rules: at most 100 fetches per run, `delay` seconds
+    between fetches, no re-login if the connection drops — the run
+    aborts and the caller resumes the remainder in a fresh run).
+    Uuids whose .bin already exists are reported as "skipped" and do
+    not count against the 100. Per-uuid outcomes go to on_result (and
+    the returned list) as {"uuid", "status", "bytes", "reason"} with
+    status "ok" / "skipped" / "failed". Login failure raises
+    MajsoulError / auth errors before any fetch happens."""
+    results = []
+
+    def emit(r):
+        results.append(r)
+        if on_result is not None:
+            on_result(r)
+
+    todo = []
+    for u in uuids:
+        if (ROOT / "data" / "raw" / f"{u}.bin").exists():
+            emit({"uuid": u, "status": "skipped", "bytes": None,
+                  "reason": None})
+        else:
+            todo.append(u)
+    if not todo:
+        return results
+    if len(todo) > 100:
+        raise MajsoulError(
+            "fetch_raw_batch: more than 100 fetches in one run")
+    conn, cvs, account_id = _open_session(cfg, info_out)
+    consecutive_failures = 0
+    try:
+        for i, u in enumerate(todo):
+            if i:
+                time.sleep(delay)
+            try:
+                path, size = fetch_one_record(conn, u, cvs)
+                emit({"uuid": u, "status": "ok", "bytes": size,
+                      "reason": None})
+                consecutive_failures = 0
+            except MajsoulError as e:
+                emit({"uuid": u, "status": "failed", "bytes": None,
+                      "reason": str(e)})
+                consecutive_failures += 1
+                if "transport error" in str(e) or consecutive_failures >= 5:
+                    raise MajsoulError(
+                        f"fetch run aborted at {u}: {e}") from e
+    finally:
+        conn.close()
+    return results
+
+
+def _open_session(cfg, info_out=None):
+    """Discovery + quick-login + gateway login. Returns
+    (conn, client_version_string, account_id) with the connection
+    open; the caller must close it. Raises MajsoulError /
+    auth.SecretMissing / auth.SecretInvalid with non-secret reasons."""
     from . import auth
     _load_deps()
     secret = auth.load_login_secret()
@@ -794,6 +854,15 @@ def fetch_game_records(cfg, p0_uuid=None, info_out=None):
         info_out.update({"client_version_string": cvs,
                          "route_id": used_route,
                          "account_id": account_id})
+    return conn, cvs, account_id
+
+
+def fetch_game_records(cfg, p0_uuid=None, info_out=None):
+    """Log in and return up to cfg['limit_per_run'] normalized records
+    (newest first). Raises MajsoulError / auth.SecretMissing /
+    auth.SecretInvalid with non-secret reasons."""
+    conn, cvs, account_id = _open_session(cfg, info_out)
+    limit = cfg.get("limit_per_run", 100)
     try:
         records = []
         start = 0
