@@ -34,6 +34,7 @@ signing construction follows the public Soulless reimplementation):
 Secret values are never printed or logged. Only statuses/counts leave here.
 """
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -272,13 +273,43 @@ def _classes():
 
 
 # ------------------------------------------------------------- discovery
+# Transport-level failures while fetching the static discovery files
+# (version.json / liqi.json / config.json / routes). These happen
+# BEFORE any login, so they carry no account risk — but this VM's
+# egress proxy drops such reads (IncompleteRead, twice on
+# 2026-12-09: 06:01 and 17:21 JST). Retry them briefly instead of
+# failing the whole run on one dropped read; a bad payload (JSON
+# decode / missing key) is not transient and still fails at once.
+_TRANSIENT_DISCOVERY_ERRORS = (
+    http.client.HTTPException,  # IncompleteRead, RemoteDisconnected, ...
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    OSError,
+)
+_DISCOVERY_ATTEMPTS = 3
+_DISCOVERY_BACKOFF_SEC = (10, 20)
+
+
 def _get_json(url):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except Exception as e:
-        raise MajsoulError(f"discovery fetch failed ({type(e).__name__})") from e
+    last = None
+    for attempt in range(_DISCOVERY_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except _TRANSIENT_DISCOVERY_ERRORS as e:
+            last = e
+            if attempt + 1 < _DISCOVERY_ATTEMPTS:
+                time.sleep(_DISCOVERY_BACKOFF_SEC[attempt])
+                continue
+            raise MajsoulError(
+                f"discovery fetch failed ({type(e).__name__})") from e
+        except Exception as e:
+            raise MajsoulError(
+                f"discovery fetch failed ({type(e).__name__})") from e
+    raise MajsoulError(
+        f"discovery fetch failed ({type(last).__name__})") from last
 
 
 def _discover():

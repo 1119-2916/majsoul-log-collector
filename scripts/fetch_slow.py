@@ -21,6 +21,11 @@ Behaviour:
   re-login): HTTP 429 / throttling wording, server error 151 after
   a successful login, auth rejection, >=3 consecutive fetchGameRecord
   errors, connection refusals, or a login failure at session start.
+  EXCEPTION: a failure in the pre-login discovery phase (static
+  files only, no login attempted — e.g. IncompleteRead from this
+  VM's proxy) is a transport break, not a login failure: the daemon
+  waits one INTERVAL_SEC and retries the session, and only stops
+  after MAX_DISCOVERY_TRANSPORT_FAILURES such failures in a row.
   A stop writes data/fetch_stop.json {at, signal, detail,
   fetched_total} and exits; the watchdog cron reports it.
 - Progress lives in data/review_progress.json (gitignored). New
@@ -52,6 +57,10 @@ HEARTBEAT_EVERY_SEC = 45
 MAX_PER_SESSION = 100       # P0 rule: at most 100 fetches per login
 COMMIT_EVERY = 10
 MAX_CONSECUTIVE_ERRORS = 3  # restriction-signal threshold
+MAX_DISCOVERY_TRANSPORT_FAILURES = 3  # pre-login discovery breaks
+# in a row before giving up (2026-12-09: the same IncompleteRead
+# killed the daemon twice — 06:01 and 17:21 JST — without any login
+# being attempted, so a single one must not stop the run)
 
 PROGRESS = ROOT / "data" / "review_progress.json"
 STOP_FILE = ROOT / "data" / "fetch_stop.json"
@@ -149,6 +158,19 @@ def is_restriction(text):
     return any(re.search(p, t) for p in _RESTRICTION_PATTERNS)
 
 
+def is_discovery_transport(text):
+    """True when a session-start failure happened in the pre-login
+    discovery phase (static files: version.json / liqi.json / ...),
+    before any login attempt reached the server. Such a failure is a
+    transport break (this VM's proxy drops these reads), not an
+    account/server signal: it carries no 429 / 151 / auth content,
+    so it must not be treated as a login failure. The daemon retries
+    the session after the normal wait and only stops after
+    MAX_DISCOVERY_TRANSPORT_FAILURES such failures in a row."""
+    t = text or ""
+    return ("discovery fetch failed" in t) and not is_restriction(t)
+
+
 def write_stop(signal_name, detail):
     payload = {"at": int(time.time()), "signal": signal_name,
                "detail": str(detail)[:500],
@@ -221,6 +243,7 @@ def main():
     progress["fetch_interval_sec"] = INTERVAL_SEC
     save_progress(progress)
     failed_this_run = set()
+    discovery_failures = 0
     uncommitted = 0
     try:
         while not _shutdown:
@@ -238,10 +261,30 @@ def main():
             try:
                 conn, cvs, account_id = _open_session(cfg)
             except Exception as e:
-                # Login failure at session start is treated as a
-                # restriction signal: stop, never loop logins.
+                if is_discovery_transport(str(e)):
+                    # Pre-login transport break: no login was
+                    # attempted, so no account risk. Wait one
+                    # interval and retry; stop only if it keeps
+                    # failing (proxy down for real).
+                    discovery_failures += 1
+                    if discovery_failures >= \
+                            MAX_DISCOVERY_TRANSPORT_FAILURES:
+                        write_stop(
+                            "discovery_transport_repeated",
+                            f"{discovery_failures} consecutive "
+                            f"pre-login discovery failures; last: {e}")
+                        return 3
+                    log(f"discovery transport failure "
+                        f"#{discovery_failures} (pre-login, no login "
+                        f"attempted); retrying after {INTERVAL_SEC}s")
+                    if not sleep_chunked(INTERVAL_SEC):
+                        break
+                    continue
+                # A real login failure at session start is treated
+                # as a restriction signal: stop, never loop logins.
                 write_stop("login_failure", f"{type(e).__name__}: {e}")
                 return 3
+            discovery_failures = 0
             log(f"session open (account {account_id}); "
                 f"{len(todo)} records missing")
             hb_counter = [0]

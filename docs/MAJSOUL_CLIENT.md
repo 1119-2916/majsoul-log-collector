@@ -149,6 +149,28 @@ good. An hourly goal-owned watchdog cron restarts the daemon if
 the VM was replaced, and reports a stop marker or completion
 (198/198) to the user.
 
+### 2026-12-09 17:21 JST stop — pre-login discovery break, not regulation
+
+The daemon stopped twice on the same failure: `MajsoulError:
+discovery fetch failed (IncompleteRead)` while fetching the static
+discovery files (version.json / liqi.json), before any login — first
+in the 06:01 batch run, then in the watchdog's 17:21 restart. No
+429 / 151 / auth rejection occurred in either case, and a manual
+single fetch minutes after the first failure succeeded in ~10 s,
+so both were transient drops by this VM's egress proxy, not server
+regulation. The daemon nevertheless treated any session-start
+failure as a restriction stop, and the watchdog had already removed
+itself, so nothing was left running. Fix (uncommitted in the
+working tree, 2026-12-09 evening): `mlc/majsoul.py::_get_json`
+retries transient transport errors (IncompleteRead etc.) up to 3
+attempts with 10 s / 20 s backoff, and `scripts/fetch_slow.py`
+treats a pre-login discovery-transport failure as "no login was
+attempted" — it waits one interval and retries the session, stopping
+only after 3 such failures in a row (`discovery_transport_repeated`).
+Real login failures (auth rejection, 151, 429) still stop at once.
+Resume requires deleting `data/fetch_stop.json`, restarting the
+daemon, and re-creating the hourly watchdog cron.
+
 ## P0 step 4 — Epsilon reviewer check (2026-12-09)
 
 Verified that the reviewer reads the saved `.bin`. **P0 criterion
