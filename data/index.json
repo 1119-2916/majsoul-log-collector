@@ -1,23 +1,16 @@
 {
-  "total": 198,
+  "total": 199,
   "last_run": {
-    "ran_at": 1796747515,
+    "ran_at": 1796889155,
     "listing": {
-      "status": "ok",
-      "fetched": 198,
-      "added": 98,
-      "duplicates": 100
+      "status": "blocked",
+      "reason": "discovery fetch failed (IncompleteRead)"
     },
     "inbox": {
-      "found": 0,
-      "added": 0,
+      "found": 1,
+      "added": 1,
       "duplicates": 0
     },
-    "total": 198,
-    "run": {
-      "client_version_string": "WebGL_2022-0.16.299",
-      "route_id": "jp-1",
-      "account_id": 103101147
-    }
+    "total": 199
   }
 }
