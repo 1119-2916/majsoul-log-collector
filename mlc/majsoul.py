@@ -38,6 +38,7 @@ import http.client
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -291,6 +292,33 @@ _DISCOVERY_ATTEMPTS = 3
 _DISCOVERY_BACKOFF_SEC = (10, 20)
 
 
+def _get_json_via_curl(url):
+    """Fetch `url` with curl (same proxy env) and parse the JSON body.
+
+    Fallback for when the urllib retry loop is exhausted: this VM's
+    egress proxy truncates large urllib reads — on 2026-12-10 the
+    ~12.6 MB resversion manifest failed with IncompleteRead on 9
+    consecutive urllib tries (and liqi.json truncated once), while
+    curl fetched both files completely in seconds. Raises
+    MajsoulError on any curl/parse failure."""
+    try:
+        proc = subprocess.run(
+            ["curl", "-s", "--fail", "--max-time", "120",
+             "-A", UA, url],
+            capture_output=True, timeout=130)
+    except Exception as e:
+        raise MajsoulError(
+            f"curl discovery fetch failed ({type(e).__name__})") from e
+    if proc.returncode != 0:
+        raise MajsoulError(
+            f"curl discovery fetch failed (exit {proc.returncode})")
+    try:
+        return json.loads(proc.stdout.decode("utf-8"))
+    except Exception as e:
+        raise MajsoulError(
+            f"curl discovery fetch failed ({type(e).__name__})") from e
+
+
 def _get_json(url):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     last = None
@@ -303,8 +331,14 @@ def _get_json(url):
             if attempt + 1 < _DISCOVERY_ATTEMPTS:
                 time.sleep(_DISCOVERY_BACKOFF_SEC[attempt])
                 continue
-            raise MajsoulError(
-                f"discovery fetch failed ({type(e).__name__})") from e
+            # urllib retries exhausted on a transient error: fall back
+            # to curl for the same URL (see _get_json_via_curl). If
+            # curl also fails, surface the original urllib failure.
+            try:
+                return _get_json_via_curl(url)
+            except MajsoulError:
+                raise MajsoulError(
+                    f"discovery fetch failed ({type(e).__name__})") from e
         except Exception as e:
             raise MajsoulError(
                 f"discovery fetch failed ({type(e).__name__})") from e

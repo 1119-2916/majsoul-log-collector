@@ -171,7 +171,18 @@ Real login failures (auth rejection, 151, 429) still stop at once.
 Resume requires deleting `data/fetch_stop.json`, restarting the
 daemon, and re-creating the hourly watchdog cron.
 
-## P0 step 4 — Epsilon reviewer check (2026-12-09)
+### 2026-12-10 — curl fallback for truncated discovery reads
+
+The urllib retries were not enough: the egress proxy truncated the
+~12.6 MB `resversion{version}.json` with IncompleteRead on 9
+consecutive tries (and `liqi.json`, ~287 KB, once), while curl
+fetched both files completely in seconds (resversion: full
+12,688,057 bytes in ~4.5 s). `_get_json` now falls back to curl
+(`curl -s --fail --max-time 120`, same proxy env) for the same URL
+once the urllib retry loop is exhausted on a transient error; if
+curl also fails, the original `MajsoulError` is raised unchanged.
+Verified live 2026-12-10: `_discover()` succeeded twice in a row
+(pre-login only).
 
 Verified that the reviewer reads the saved `.bin`. **P0 criterion
 met** (details below).
