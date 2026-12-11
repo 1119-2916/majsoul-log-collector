@@ -64,6 +64,7 @@ MAX_DISCOVERY_TRANSPORT_FAILURES = 3  # pre-login discovery breaks
 
 PROGRESS = ROOT / "data" / "review_progress.json"
 STOP_FILE = ROOT / "data" / "fetch_stop.json"
+USER_STOP_FILE = ROOT / "data" / "fetch_user_stop"
 PID_FILE = ROOT / "data" / "fetch_slow.pid"
 RAW_DIR = ROOT / "data" / "raw"
 GIT_ID = ["-c", "user.name=1119-2916",
@@ -224,6 +225,10 @@ def wait_with_heartbeat(conn, seconds, hb_counter):
 
 # ------------------------------------------------------------- main
 def main():
+    if USER_STOP_FILE.exists():
+        log("data/fetch_user_stop exists — user-ordered stop, "
+            "not starting")
+        return 0
     if STOP_FILE.exists():
         log("data/fetch_stop.json already exists — refusing to "
             "start (a previous run stopped on a restriction signal)")

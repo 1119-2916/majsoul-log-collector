@@ -1,0 +1,23 @@
+[Unit]
+Description=Majsoul slow .bin fetch daemon (1 record / 10 min)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hatch/workspace/majsoul-log-collector
+ExecStart=/usr/bin/python3 scripts/fetch_slow.py
+# Egress proxy + CA bundle: without these, discovery TLS fails under
+# systemd (agent shells get them injected, services do not).
+EnvironmentFile=/etc/environment
+# Restart on crash, but never after a restriction stop (exit 3),
+# a duplicate-instance refusal (exit 4), or a graceful stop (exit 0,
+# which includes the user-stop marker check in the daemon itself).
+Restart=on-failure
+RestartPreventExitStatus=3 4
+RestartSec=60
+StandardOutput=append:/home/hatch/workspace/majsoul-log-collector/logs/fetch_slow.log
+StandardError=append:/home/hatch/workspace/majsoul-log-collector/logs/fetch_slow.log
+
+[Install]
+WantedBy=multi-user.target

@@ -253,3 +253,46 @@ met** (details below).
   reviewer artifacts live outside this repo; nothing from
   `secrets/` or the runtime tree is committed (`data/raw/` is
   committed per the 2026-12-09 rule revision).
+
+## Slow-fetch daemon deaths and the systemd fix (2026-12-11)
+
+The 1-per-10-min daemon (`scripts/fetch_slow.py`) kept dying, holding
+the pace to ~1 fetch/hour under the hourly watchdog. Log analysis
+(`logs/fetch_slow.log`, UTC timestamps) showed two distinct killers:
+
+- **Cron-session teardown.** Daemons started by the hourly watchdog
+  cron with plain `nohup ... &` received SIGTERM 8-109 s after start
+  (right as the cron worker finished), fetching exactly 1 record.
+  `setsid` escaped the process-group SIGTERM but cron-started
+  daemons still died silently within ~10 min.
+- **VM replacement.** Chat-started daemons lived 10-60 min, fetching
+  at pace, then died silently (no signal line). The VM is replaced
+  frequently (boot time was 12 min before this investigation); the
+  home directory persists, processes and `/etc` do not.
+
+Fix: run the daemon as a **systemd system service**
+(`scripts/majsoul-fetch-slow.service`, installed to
+`/etc/systemd/system/`). Verified: systemd restarts the process
+after SIGKILL (`Restart=on-failure`), while
+`RestartPreventExitStatus=3 4` keeps it from restarting after a
+restriction stop (exit 3) or duplicate-instance refusal (exit 4);
+graceful stops exit 0. The daemon also refuses to start when
+`data/fetch_user_stop` exists (user-ordered stop marker).
+
+Two environment traps found while doing this:
+
+- Services do not inherit the agent shell's proxy environment.
+  Without `EnvironmentFile=/etc/environment` (egress proxy + CA
+  bundle), discovery TLS fails under systemd.
+- `_resource_version()` silently fell back to the stale hardcoded
+  `0.16.213` when the MajsoulData snapshot fetch failed transiently,
+  and the lobby rejected the login with error 151
+  (ERR_CLIENT_VERSION) — indistinguishable from a restriction stop.
+  It now caches the last good version in
+  `data/.resource_version_cache` and prefers the cache over the
+  hardcoded fallback. With the correct `0.16.299`, login succeeded
+  immediately after the 151.
+
+The watchdog cron (30 min interval) now only covers VM replacement:
+it reinstalls the unit from `scripts/` and starts the service,
+unless `data/fetch_user_stop` exists.

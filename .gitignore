@@ -9,3 +9,5 @@ data/review_progress.json
 logs/
 data/fetch_slow.pid
 data/fetch_stop.json
+data/.resource_version_cache
+data/fetch_user_stop

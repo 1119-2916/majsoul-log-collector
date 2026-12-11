@@ -456,13 +456,35 @@ def _quick_login(secret, pid, sdk_version):
     return str(info["ID"]), info["Token"]
 
 
+_RESOURCE_VERSION_CACHE = (Path(__file__).resolve().parent.parent
+                           / "data" / ".resource_version_cache")
+
+
 def _resource_version():
+    """Current client resource version for client_version_string.
+
+    A transient failure fetching the snapshot must NOT silently fall
+    back to the stale FALLBACK_RESOURCE_VERSION: the lobby rejects a
+    stale version at oauth2Auth with error 151, which looks like a
+    restriction stop (observed 2026-12-11). Cache the last good
+    value on disk and prefer it over the hardcoded fallback."""
     try:
         data = _get_json(RESOURCE_VERSION_URL)
         v = data.get("version")
         if isinstance(v, str) and v:
+            try:
+                _RESOURCE_VERSION_CACHE.write_text(v, encoding="utf-8")
+            except OSError:
+                pass
             return v
     except Exception:
+        pass
+    try:
+        cached = _RESOURCE_VERSION_CACHE.read_text(
+            encoding="utf-8").strip()
+        if cached:
+            return cached
+    except OSError:
         pass
     return FALLBACK_RESOURCE_VERSION
 
