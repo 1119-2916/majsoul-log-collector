@@ -116,7 +116,7 @@ Wants=network-online.target
 Type=simple
 User=root
 WorkingDirectory=/opt/mlc/epsilon
-ExecStart=$JAVA_BIN -jar /opt/mlc/epsilon/reviewer.jar \\
+ExecStart=$JAVA_BIN -jar /opt/mlc/epsilon/reviewer.jar serve \\
   --host 127.0.0.1 --port 8080 \\
   --origin http://127.0.0.1:8080 \\
   --models /opt/mlc/epsilon/models/models.json \\
