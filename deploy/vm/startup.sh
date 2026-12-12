@@ -54,15 +54,36 @@ fi
 if ! done_once python; then
   log "installing Python packages"
   apt-get install -y --no-install-recommends \
-    python3 python3-pip python3-venv python3-full
+    python3 python3-pip python3-venv python3-full git
   python3 -m venv /opt/mlc/venv
   /opt/mlc/venv/bin/pip install --upgrade pip
   /opt/mlc/venv/bin/pip install \
     google-cloud-storage \
     google-cloud-secret-manager \
-    openai
+    openai \
+    requests
   mark python
 fi
+
+# ---- 2b) Repo checkout (git pull every boot to keep analyze.py fresh) --
+REPO_URL="https://github.com/1119-2916/majsoul-log-collector.git"
+REPO_DIR=/opt/mlc/repo
+if [[ ! -d "$REPO_DIR/.git" ]]; then
+  log "cloning repo"
+  git clone --depth 1 "$REPO_URL" "$REPO_DIR"
+else
+  log "updating repo"
+  git -C "$REPO_DIR" fetch --depth 1 origin main
+  git -C "$REPO_DIR" reset --hard origin/main
+fi
+
+# ---- 2c) VM-wide env so tools find the bucket -------------------------
+install -m 0644 /dev/null /etc/profile.d/mlc.sh
+cat > /etc/profile.d/mlc.sh <<EOF
+export MLC_GCS_BUCKET=$BUCKET
+export MLC_GCP_PROJECT=$PROJECT
+export PYTHONPATH=$REPO_DIR
+EOF
 
 # ---- 3) Epsilon artifacts from GCS ------------------------------------
 if ! done_once epsilon; then

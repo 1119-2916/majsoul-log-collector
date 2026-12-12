@@ -109,6 +109,21 @@ def upload_raw_bytes(uuid: str, data: bytes) -> None:
     blob.upload_from_string(data, content_type="application/octet-stream")
 
 
+def upload_bytes(path: str, data: bytes, content_type: str = "application/octet-stream",
+                 content_encoding: Optional[str] = None) -> None:
+    """Generic bytes upload at an arbitrary path inside the bucket."""
+    blob = bucket().blob(path)
+    if content_encoding:
+        blob.content_encoding = content_encoding
+    blob.upload_from_string(data, content_type=content_type)
+
+
+# ---------------------------------------------------------- downloads
+def download_bytes(path: str) -> bytes:
+    """Download an object's full content as bytes."""
+    return bucket().blob(path).download_as_bytes()
+
+
 # ------------------------------------------------------------ listing
 def list_prefix(prefix: str) -> Iterator[str]:
     """Yield blob names under a prefix (full name including the prefix)."""
