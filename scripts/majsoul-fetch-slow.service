@@ -6,10 +6,12 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/home/hatch/workspace/majsoul-log-collector
-ExecStart=/usr/bin/python3 scripts/fetch_slow.py
+ExecStart=/home/hatch/workspace/majsoul-log-collector/.venv/bin/python scripts/fetch_slow.py
 # Egress proxy + CA bundle: without these, discovery TLS fails under
 # systemd (agent shells get them injected, services do not).
 EnvironmentFile=/etc/environment
+# GCS push (Phase 1): muse service account key, gitignored, mode 600.
+Environment="GOOGLE_APPLICATION_CREDENTIALS=/home/hatch/workspace/majsoul-log-collector/secrets/gcp-sa.json"
 # Restart on crash, but never after a restriction stop (exit 3),
 # a duplicate-instance refusal (exit 4), or a graceful stop (exit 0,
 # which includes the user-stop marker check in the daemon itself).
