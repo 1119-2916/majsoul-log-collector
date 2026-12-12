@@ -12,9 +12,8 @@ data/fetch_stop.json
 data/.resource_version_cache
 data/fetch_user_stop
 
-# Terraform
+# Terraform (lock file is committed, see https://developer.hashicorp.com/terraform/language/files/dependency-lock)
 deploy/terraform/.terraform/
-deploy/terraform/.terraform.lock.hcl
 deploy/terraform/*.tfstate
 deploy/terraform/*.tfstate.*
 deploy/terraform/terraform.tfvars
