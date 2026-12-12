@@ -98,7 +98,7 @@ WorkingDirectory=/opt/mlc/epsilon
 ExecStart=$JAVA_BIN -jar /opt/mlc/epsilon/reviewer.jar \\
   --host 127.0.0.1 --port 8080 \\
   --origin http://127.0.0.1:8080 \\
-  --models /opt/mlc/epsilon/catalog.json \\
+  --models /opt/mlc/epsilon/models/models.json \\
   --data-dir /opt/mlc/epsilon/data
 Restart=on-failure
 RestartSec=10

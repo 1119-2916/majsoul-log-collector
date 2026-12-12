@@ -6,28 +6,28 @@ Phase 2a で分析用スポット VM を立ち上げるための雛形。`startu
 
 ### 1. Epsilon artifact を GCS に置く
 
-VM は boot 時に次のパスからダウンロードする（反射のある場所は AGENTS.md に合わせて GCS、外部からの取得は行わない）:
+`scripts/upload_epsilon_artifacts.sh` が、GitHub の Epsilon release から Windows installer を落として reviewer jar を抽出し、model と一緒に GCS に配置する。ホスト側に `p7zip-full`、`gcloud`、`curl`、`sha256sum`、`unzip` が要る。
+
+```bash
+scripts/upload_epsilon_artifacts.sh
+# 別バージョンを使うとき:
+VERSION=epsilon-prism-v770 scripts/upload_epsilon_artifacts.sh
+```
+
+アップロード後の GCS レイアウト:
 
 ```
 gs://mjsoul-auto-review-data/artifacts/epsilon/
   reviewer.jar
-  catalog.json
-  models/         (Epsilon-Prism v760 の checkpoint 一式)
+  models/
+    models.json
+    epsilon-prism/v760/
+      policy.json
+      m0/model.json
+      m0/weights.bin
 ```
 
-muse 上の `~/workspace/epsilon-runtime/` にある抽出済みの jar・catalog・model から、該当ファイルを `gcloud storage cp` で載せる（具体的なパスは muse の実状況に合わせる）。例:
-
-```bash
-# muse 上で
-gcloud storage cp ~/workspace/epsilon-runtime/reviewer.jar \
-  gs://mjsoul-auto-review-data/artifacts/epsilon/reviewer.jar
-gcloud storage cp ~/workspace/epsilon-runtime/catalog.json \
-  gs://mjsoul-auto-review-data/artifacts/epsilon/catalog.json
-gcloud storage cp -r ~/workspace/epsilon-runtime/models \
-  gs://mjsoul-auto-review-data/artifacts/epsilon/
-```
-
-catalog.json の中で model へのパスは `/opt/mlc/epsilon/models/...` で書く（VM 上の最終配置先）。
+既にこの layout で揃っている（2026-12-12、v760 で検証済み）ので、更新するまで再実行は不要。
 
 ### 2. Owner cookie を Secret Manager に入れる
 
@@ -56,14 +56,13 @@ terraform apply
 ### 4. 動作確認
 
 ```bash
-# muse / このターミナルの ssh クライアントから、IAP tunnel 経由で入る
 gcloud compute ssh mlc-analyzer --project=mjsoul-auto-review \
   --zone=asia-northeast1-a --tunnel-through-iap
 
 # VM 内で:
 tail /var/log/mlc-startup.log
 sudo systemctl start mlc-reviewer
-sleep 10
+sleep 15
 curl -sS -b "epsilon_reviewer_owner=$(cat /opt/mlc/epsilon/owner.key)" \
   http://127.0.0.1:8080/api/models | head
 # → epsilon-prism v760 が available: true で返れば OK
