@@ -13,9 +13,9 @@ output "vm_sa_email" {
   description = "Service account email attached to the analyzer VM"
 }
 
-output "anthropic_secret_name" {
-  value       = google_secret_manager_secret.anthropic_api_key.name
-  description = "Fully qualified name of the Anthropic API key secret"
+output "openai_secret_name" {
+  value       = google_secret_manager_secret.openai_api_key.name
+  description = "Fully qualified name of the OpenAI API key secret"
 }
 
 output "discord_secret_name" {

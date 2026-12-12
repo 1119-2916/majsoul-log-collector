@@ -2,8 +2,8 @@
 # are set by the user through the GCP console or `gcloud secrets versions add`.
 # Terraform never sees the secret values.
 
-resource "google_secret_manager_secret" "anthropic_api_key" {
-  secret_id = "anthropic-api-key"
+resource "google_secret_manager_secret" "openai_api_key" {
+  secret_id = "openai-api-key"
 
   replication {
     auto {}

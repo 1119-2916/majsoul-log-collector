@@ -51,7 +51,7 @@ phone / terminal → SSH to muse
 | VM ライフサイクル | スポット、停止保持、オンデマンド起動 → self-shutdown | 停止中は無課金、再起動は数十秒、永続ディスクに環境焼き込み |
 | トリガー経路 | muse から gcloud compute ssh --command | Cloud Scheduler 等の別経路を増やさず muse に集約 |
 | Epsilon の使途 | 数値エンジン（value function）としてのみ | reviewer UI は自然言語解説を出さないため v1 では閲覧経路から外す |
-| LLM Agent モデル | Claude Sonnet 4.7 default、Opus 4.7 は手動再解析（mlc deep-opus）| コストと品質の均衡、プロンプトキャッシュ前提 |
+| LLM Agent モデル | OpenAI GPT-4o default、reasoning モデル（o1 系）は手動再解析（mlc deep-reasoning）| OpenAI API Compatible 形式で統一、将来別プロバイダへ乗り換え可能。自動プロンプトキャッシュ前提 |
 | deep 対象 | loss_pt ≤ bad_move_pt かつ loss_pt 悪い順で最大3件/半荘 | 全判断 LLM 化はコスト破綻、価値ある判断に集中 |
 | lite の中身 | Epsilon 生出力をそのまま dump（タグ・narrative なし）| 動かしてから品質向上、v1 は agent 完成を優先 |
 | 知識ベース | yabejp 1 サイトを crawl → .md → summary → index、agentic 探索（kb_list_topics / kb_read）| 事前チャンク検索ではなく agent が能動的に読む構造 |
@@ -67,7 +67,7 @@ majsoul-log-collector/
   mlc/                     既存。CLI と muse 側ロジック
   scripts/                 既存。fetch_slow.py 等
   deploy/
-    terraform/             GCP インフラ定義（GCS / VM / SA / Secret Manager）
+    terraform/             GCP インフラ定義（GCS / VM / SA / Secret Manager）既存
     vm/
       startup.sh           VM 起動時に走る
       analyze.py           Epsilon lite dump
@@ -95,8 +95,8 @@ majsoul-log-collector/
 ### Phase 0: GCP 基盤（1〜2日）
 
 - 新規 GCP プロジェクトを user が作成、課金有効化
-- Terraform 雛形: GCS バケット（raw / meta / epsilon / decisions / deep）、Spot VM テンプレート、サービスアカウント 2 つ（muse 用 / VM 用）、Secret Manager（anthropic-api-key / discord-webhook-url）
-- VM ブートディスク image: Temurin JDK 21 + Epsilon-Prism v760 jar + モデル + Python 3.12 + 基本パッケージ（Google Cloud SDK, anthropic SDK）
+- Terraform 雛形: GCS バケット（raw / meta / epsilon / decisions / deep）、Spot VM テンプレート、サービスアカウント 2 つ（muse 用 / VM 用）、Secret Manager（openai-api-key / discord-webhook-url）
+- VM ブートディスク image: Temurin JDK 21 + Epsilon-Prism v760 jar + モデル + Python 3.12 + 基本パッケージ（Google Cloud SDK、openai SDK）
 - muse に SA JSON key を手動配置（gitignored path）
 
 ### Phase 1: muse → GCS data migration（1日）
@@ -126,7 +126,7 @@ majsoul-log-collector/
 
 ### Phase 5: LLM Agent（3〜5日）
 
-- `deploy/vm/agent.py`: Claude Sonnet 4.7、ツール `kb_list_topics` / `kb_read(path)` を提供
+- `deploy/vm/agent.py`: OpenAI GPT-4o、ツール `kb_list_topics` / `kb_read(path)` を提供。SDK は `openai`、将来別プロバイダに乗り換えるときは base_url とモデル名だけを差し替える
 - 出力スキーマは以下。
 
 ```json
@@ -142,16 +142,16 @@ majsoul-log-collector/
     "applicable_theory":  [ "リーチ判断の3要素", "終盤の押し引き" ],
     "kb_references":      [ "yabejp/tactics/riichi.md#section-3", ... ]
   },
-  "agent_meta": { "model": "sonnet-4.7", "turns": 4, "tokens_in": 12000, "tokens_out": 1800 }
+  "agent_meta": { "model": "gpt-4o", "turns": 4, "tokens_in": 12000, "tokens_out": 1800 }
 }
 ```
 
 - `deploy/vm/scripts/deep.sh`: 引数 uuid、deep 実行 → GCS push → Discord thread に narrative を整形して post
-- `deploy/vm/scripts/deep-opus.sh`: 同、ただし Opus で再解析
+- `deploy/vm/scripts/deep-reasoning.sh`: 同、ただし reasoning モデル（o1 系）で再解析
 
 ### Phase 6: muse CLI + usage doc（1〜2日）
 
-- `mlc/cli.py` にサブコマンド追加: `status` / `list [--since D]` / `view {uuid}` / `deep {uuid}` / `deep-opus {uuid}` / `fetch-now` / `backfill --from D --limit N`
+- `mlc/cli.py` にサブコマンド追加: `status` / `list [--since D]` / `view {uuid}` / `deep {uuid}` / `deep-reasoning {uuid}` / `fetch-now` / `backfill --from D --limit N`
 - 各コマンドは内部で `gcloud compute ssh --command="bash /opt/mlc/scripts/{action}.sh {args}"` を呼ぶだけ
 - `docs/MLC_USAGE.md` にセクション 1（Discord の読み方）と 2（コマンド早見表）を記述。シナリオ / 拡張手順は動かしながら追記する
 
@@ -177,17 +177,17 @@ majsoul-log-collector/
 | GCP Compute Engine spot e2-standard-2（~5 hr/日 稼働）| ~$4 |
 | Persistent disk（30GB）| ~$1.3 |
 | BigQuery | $0（未使用）|
-| Claude Sonnet API（1日 10対局 × 3 deep、prompt caching 有効）| ~$30〜50 |
+| OpenAI GPT-4o API（1日 10対局 × 3 deep、自動プロンプトキャッシュ有効）| ~$70〜100 |
 | Secret Manager | ~$0.1 |
-| 合計 | **~$35〜55/月** |
+| 合計 | **~$75〜105/月** |
 
-初期 backfill（20対局 lite のみ）: ~$0.5 の one-shot。Opus 手動再解析はコマンド1回あたり ~$0.5〜1 を上乗せ。
+初期 backfill（20対局 lite のみ）: ~$0.5 の one-shot。reasoning モデル手動再解析はコマンド1回あたり ~$1〜3 を上乗せ。
 
 ## User が各環境で手配するもの
 
 | 環境 | 準備 |
 | --- | --- |
-| GCP | プロジェクト作成・課金有効化・Secret Manager に `anthropic-api-key` と `discord-webhook-url` を投入 |
+| GCP | プロジェクト作成・課金有効化・Secret Manager に `openai-api-key` と `discord-webhook-url` を投入 |
 | muse | GCP SA JSON key と Discord webhook URL を `secrets/`（gitignored）に手動配置 |
 | このターミナル（dev）| `gcloud auth login`、必要時のみローカル環境変数で API key を保持 |
 
@@ -196,9 +196,10 @@ majsoul-log-collector/
 - 1 対局の Epsilon 解析時間（既存 P0 検証では約 1 秒/対局、ただし環境依存）→ 日次バッチが想定時間内に収まるか
 - yabejp の robots.txt 確認とクロール頻度
 - Discord の 2000 字制限 → deep narrative が長くなるケースの thread 分割戦略
-- Claude Sonnet の実コスト（プロンプトキャッシュの効き具合、ターン数の分布）
+- OpenAI GPT-4o の実コスト（自動プロンプトキャッシュの効き具合、ターン数の分布）
 - VM 起動時間と pending 件数のバランス（多数の pending を抱えた日に解析が間に合うか）
 
 ## 変更履歴
 
 - 2026-12-12: 初版。grilling セッション（2026-12-12）での合意に基づく。
+- 2026-12-12: LLM プロバイダを Anthropic から OpenAI に変更。Claude Code Pro プランとは別の従量課金になるため、OpenAI API Compatible 形式で統一する。デフォルトは GPT-4o、手動再解析は reasoning モデル（o1 系）。

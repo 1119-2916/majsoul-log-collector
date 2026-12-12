@@ -58,8 +58,8 @@ resource "google_storage_bucket_iam_member" "vm_bucket_rw" {
 }
 
 # VM SA: read Secret Manager secrets listed in secrets.tf
-resource "google_secret_manager_secret_iam_member" "vm_anthropic_access" {
-  secret_id = google_secret_manager_secret.anthropic_api_key.id
+resource "google_secret_manager_secret_iam_member" "vm_openai_access" {
+  secret_id = google_secret_manager_secret.openai_api_key.id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.vm.email}"
 }

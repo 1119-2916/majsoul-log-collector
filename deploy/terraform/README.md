@@ -6,7 +6,7 @@ Phase 0 の GCP 基盤を Terraform で管理する。
 
 - データバケット（`gs://mjsoul-auto-review-data`、prefix で `raw/` `meta/` `epsilon/` `decisions/` `deep/` を使い分ける）
 - サービスアカウント2つ（`mlc-muse@`、`mlc-vm@`）と必要な IAM バインディング
-- Secret Manager の器2つ（`anthropic-api-key`、`discord-webhook-url`、中身は手で投入する）
+- Secret Manager の器2つ（`openai-api-key`、`discord-webhook-url`、中身は手で投入する）
 - Analyzer Spot VM（`var.enable_vm = true` で作成、Phase 0 では false）
 
 Terraform state は `gs://mjsoul-auto-review-tfstate/terraform/state` に置く（gcloud で事前作成済み）。
@@ -25,8 +25,9 @@ terraform apply
 ## Secret の投入（Terraform は中身を扱わない）
 
 ```bash
-echo -n "$ANTHROPIC_API_KEY" | gcloud secrets versions add anthropic-api-key --data-file=- --project=mjsoul-auto-review
-echo -n "$DISCORD_WEBHOOK_URL" | gcloud secrets versions add discord-webhook-url --data-file=- --project=mjsoul-auto-review
+# 履歴にキーを残さない書き方。cat で待機し、キーを貼ったら Ctrl-D で確定。
+cat > /tmp/okey && gcloud secrets versions add openai-api-key --data-file=/tmp/okey --project=mjsoul-auto-review && shred -u /tmp/okey
+cat > /tmp/dwh  && gcloud secrets versions add discord-webhook-url --data-file=/tmp/dwh  --project=mjsoul-auto-review && shred -u /tmp/dwh
 ```
 
 ## muse 用 SA キーの払い出し
