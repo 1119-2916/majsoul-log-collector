@@ -2,5 +2,7 @@
   "nickname": "in-game nickname (search key)",
   "account_id": null,
   "limit_per_run": 100,
-  "note": "account_id is the NUMERIC player ID shown on the profile screen (amae-koromo player_records needs it). Copy to config.json (gitignored). Cap token, if issued, goes in secrets/cap_token or env MLC_CAP_TOKEN - never commit it."
+  "gcp_project": "mjsoul-auto-review",
+  "gcs_bucket": "mjsoul-auto-review-data",
+  "note": "account_id is the NUMERIC player ID shown on the profile screen (amae-koromo player_records needs it). Copy to config.json (gitignored). Cap token, if issued, goes in secrets/cap_token or env MLC_CAP_TOKEN - never commit it. gcp_project and gcs_bucket can also be overridden by MLC_GCP_PROJECT and MLC_GCS_BUCKET env vars."
 }

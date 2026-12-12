@@ -7,7 +7,9 @@ def load():
            "mirrors": ["https://5-data.amae-koromo.com", "https://1.data.amae-koromo.com",
                        "https://4.data.amae-koromo.com", "https://2.data.amae-koromo.com",
                        "https://3.data.amae-koromo.com"],
-           "cap_token_file": "secrets/cap_token"}
+           "cap_token_file": "secrets/cap_token",
+           "gcp_project": "mjsoul-auto-review",
+           "gcs_bucket": "mjsoul-auto-review-data"}
     p = ROOT / "config.json"
     if p.exists():
         cfg.update(json.loads(p.read_text(encoding="utf-8")))

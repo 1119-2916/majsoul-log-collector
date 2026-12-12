@@ -52,6 +52,15 @@ sys.path.insert(0, str(ROOT))
 from mlc import config as config_mod  # noqa: E402
 from mlc.majsoul import MajsoulError, _open_session, fetch_one_record  # noqa: E402
 
+# GCS push is best-effort: a missing module or missing creds must not
+# stop the fetch. The .bin is already safe on disk when we try the push.
+try:
+    from mlc import gcs as gcs_mod  # noqa: E402
+    _GCS_AVAILABLE = True
+except Exception as _gcs_import_err:
+    gcs_mod = None
+    _GCS_AVAILABLE = False
+
 INTERVAL_SEC = 600          # user decision 2026-12-09: 1 fetch / 10 min
 HEARTBEAT_EVERY_SEC = 45
 MAX_PER_SESSION = 100       # P0 rule: at most 100 fetches per login
@@ -343,6 +352,22 @@ def main():
                     e_rec["fetch_at"] = int(time.time())
                     e_rec["fetch_bytes"] = size
                     e_rec.pop("fetch_reason", None)
+                    # Best-effort push to GCS. On failure, record the
+                    # reason in progress and let migrate_to_gcs.py sweep
+                    # the leftover next time.
+                    if _GCS_AVAILABLE:
+                        try:
+                            gcs_mod.upload_raw_file(
+                                u, RAW_DIR / f"{u}.bin")
+                            e_rec["gcs_status"] = "ok"
+                            e_rec["gcs_at"] = int(time.time())
+                            e_rec.pop("gcs_reason", None)
+                        except Exception as gcs_e:
+                            e_rec["gcs_status"] = "failed"
+                            e_rec["gcs_reason"] = (
+                                f"{type(gcs_e).__name__}: {gcs_e}")[:300]
+                            log(f"{u}: GCS push failed "
+                                f"({type(gcs_e).__name__}): {gcs_e}")
                     save_progress(progress)
                     uncommitted += 1
                     total = bins_on_disk()
