@@ -22,3 +22,8 @@ output "discord_secret_name" {
   value       = google_secret_manager_secret.discord_webhook_url.name
   description = "Fully qualified name of the Discord webhook URL secret"
 }
+
+output "epsilon_owner_key_secret_name" {
+  value       = google_secret_manager_secret.epsilon_owner_key.name
+  description = "Fully qualified name of the Epsilon reviewer owner cookie secret"
+}

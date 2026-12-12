@@ -40,15 +40,17 @@ resource "google_compute_instance" "analyzer" {
 
   metadata = {
     enable-oslogin = "TRUE"
-    # startup-script is intentionally empty for Phase 0. Phase 2 adds the
-    # Epsilon install and the pipeline entrypoint here.
+    gcs-bucket     = var.data_bucket_name
+    startup-script = file("${path.module}/../vm/startup.sh")
   }
 
-  # Keep Terraform out of the way for operational start/stop.
+  # Keep Terraform out of the way for operational start/stop and for
+  # markers that the running startup script may update.
   lifecycle {
     ignore_changes = [
       desired_status,
-      metadata["startup-script"],
     ]
   }
+
+  tags = ["mlc-analyzer"]
 }

@@ -17,3 +17,16 @@ resource "google_secret_manager_secret" "discord_webhook_url" {
     auto {}
   }
 }
+
+# Epsilon reviewer "owner" cookie. A 43-char base64url string identifies
+# which account's analyses are shown in the UI. Generated once:
+#   openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+# Rotating this value makes previously-created results invisible, so
+# don't rotate casually.
+resource "google_secret_manager_secret" "epsilon_owner_key" {
+  secret_id = "epsilon-reviewer-owner-key"
+
+  replication {
+    auto {}
+  }
+}

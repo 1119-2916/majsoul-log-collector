@@ -69,3 +69,9 @@ resource "google_secret_manager_secret_iam_member" "vm_discord_access" {
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.vm.email}"
 }
+
+resource "google_secret_manager_secret_iam_member" "vm_epsilon_owner_access" {
+  secret_id = google_secret_manager_secret.epsilon_owner_key.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.vm.email}"
+}
