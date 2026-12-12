@@ -11,3 +11,17 @@ data/fetch_slow.pid
 data/fetch_stop.json
 data/.resource_version_cache
 data/fetch_user_stop
+
+# Terraform
+deploy/terraform/.terraform/
+deploy/terraform/.terraform.lock.hcl
+deploy/terraform/*.tfstate
+deploy/terraform/*.tfstate.*
+deploy/terraform/terraform.tfvars
+deploy/terraform/*.auto.tfvars
+deploy/terraform/crash.log
+
+# GCP service account keys
+*-sa.json
+gcp-sa.json
+mlc-muse-key.json

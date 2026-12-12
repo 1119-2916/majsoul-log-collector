@@ -1,0 +1,8 @@
+project_id       = "mjsoul-auto-review"
+region           = "asia-northeast1"
+zone             = "asia-northeast1-a"
+data_bucket_name = "mjsoul-auto-review-data"
+vm_name          = "mlc-analyzer"
+vm_machine_type  = "e2-standard-2"
+vm_disk_size_gb  = 30
+enable_vm        = false
