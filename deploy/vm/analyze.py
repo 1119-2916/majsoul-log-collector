@@ -119,6 +119,8 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--limit", type=int, default=20,
                    help="max uuids to process this run (default 20)")
+    p.add_argument("--uuid", action="append", default=[],
+                   help="analyze only these uuids (repeatable); overrides pending discovery")
     p.add_argument("--dry-run", action="store_true",
                    help="print pending uuids without running Epsilon")
     args = p.parse_args()
@@ -128,8 +130,12 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
 
-    pending = pending_uuids(args.limit)
-    log.info("pending: %d uuids (limit=%d)", len(pending), args.limit)
+    if args.uuid:
+        pending = args.uuid
+        log.info("targeted: %d uuids", len(pending))
+    else:
+        pending = pending_uuids(args.limit)
+        log.info("pending: %d uuids (limit=%d)", len(pending), args.limit)
 
     if args.dry_run:
         for u in pending:
