@@ -2,7 +2,8 @@
   "nickname": "in-game nickname (search key)",
   "account_id": null,
   "limit_per_run": 100,
+  "modes": [16, 12, 9],
   "gcp_project": "mjsoul-auto-review",
   "gcs_bucket": "mjsoul-auto-review-data",
-  "note": "account_id is the NUMERIC player ID shown on the profile screen (amae-koromo player_records needs it). Copy to config.json (gitignored). Cap token, if issued, goes in secrets/cap_token or env MLC_CAP_TOKEN - never commit it. gcp_project and gcs_bucket can also be overridden by MLC_GCP_PROJECT and MLC_GCS_BUCKET env vars."
+  "note": "account_id is the NUMERIC player ID shown on the profile screen (amae-koromo player_records needs it). Copy to config.json (gitignored). modes = amae-koromo gameMode enum values; [16, 12, 9] = 王座/玉/金 東南戦 only (per docs/PLAN.md scope: 4-player ranked hanchan only). Cap token, if issued, goes in secrets/cap_token or env MLC_CAP_TOKEN - never commit it. gcp_project and gcs_bucket can also be overridden by MLC_GCP_PROJECT and MLC_GCS_BUCKET env vars."
 }

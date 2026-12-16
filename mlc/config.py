@@ -3,7 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 def load():
     cfg = {"nickname": None, "account_id": None, "limit_per_run": 100,
-           "modes": [16, 12, 9, 15, 11, 8], "overlap_days": 3,
+           "modes": [16, 12, 9], "overlap_days": 3,
            "mirrors": ["https://5-data.amae-koromo.com", "https://1.data.amae-koromo.com",
                        "https://4.data.amae-koromo.com", "https://2.data.amae-koromo.com",
                        "https://3.data.amae-koromo.com"],
