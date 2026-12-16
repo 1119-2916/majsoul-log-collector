@@ -54,14 +54,16 @@ fi
 if ! done_once python; then
   log "installing Python packages"
   apt-get install -y --no-install-recommends \
-    python3 python3-pip python3-venv python3-full git
+    python3 python3-pip python3-venv python3-full git \
+    fonts-noto-cjk
   python3 -m venv /opt/mlc/venv
   /opt/mlc/venv/bin/pip install --upgrade pip
   /opt/mlc/venv/bin/pip install \
     google-cloud-storage \
     google-cloud-secret-manager \
     openai \
-    requests
+    requests \
+    Pillow
   mark python
 fi
 
