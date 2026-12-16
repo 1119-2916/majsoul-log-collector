@@ -23,19 +23,21 @@ CANVAS_H = 1260  # 1200 playing area + 60 footer
 BG_FELT = (22, 85, 55)       # table felt
 BG_PANEL = (240, 238, 228)
 BG_FOOTER = (252, 252, 248)
-COLOR_TEXT = (28, 28, 28)
+COLOR_TEXT = (28, 28, 28)             # text on light panel / footer
 COLOR_MUTED = (110, 110, 110)
+COLOR_TEXT_FELT = (245, 245, 235)     # text on dark felt
+COLOR_MUTED_FELT = (190, 200, 190)
 COLOR_CHOSE = (210, 40, 40)
 COLOR_BEST = (40, 160, 40)
-COLOR_RIICHI = (210, 90, 160)
-COLOR_DEALER = (200, 140, 30)
+COLOR_RIICHI = (255, 140, 200)        # on felt: brighter
+COLOR_DEALER = (255, 200, 80)         # on felt: brighter
 COLOR_DIFF_POS = (30, 130, 30)
 COLOR_DIFF_NEG = (190, 30, 30)
 
-HAND_SELF_W, HAND_SELF_H = 48, 64     # self: face-up, prominent
-HAND_OTHER_W, HAND_OTHER_H = 28, 38   # others: tile backs
-RIVER_W, RIVER_H = 30, 40
-MELD_W, MELD_H = 30, 40
+HAND_SELF_W, HAND_SELF_H = 54, 72     # self: face-up, prominent
+HAND_OTHER_W, HAND_OTHER_H = 26, 35   # others: tile backs (LR zone fit)
+RIVER_W, RIVER_H = 40, 52             # was 30,40 — enlarged for readability
+MELD_W, MELD_H = 36, 48
 RIVER_COLS = 7                         # 雀魂 convention: 7 tiles per row
 
 # Zone sizes (pre-rotation). `H` is "depth" (distance from table center
@@ -102,14 +104,22 @@ def _load_raw() -> None:
 
 def _tile(name: str, w: int, h: int) -> Image.Image:
     """Return tile sprite scaled to (w, h). `name` is '1m', '5pr', 'E',
-    'P', or '_back' / '_front' / '_blank'."""
+    'P', or '_back' / '_front' / '_blank'.
+
+    Face tiles (everything except the back/front/blank base) are
+    composited on top of the ivory `_front` base so they stay legible
+    on the dark felt."""
     _load_raw()
     if name not in _TILE_RAW:
         name = "_blank"
     key = (name, w, h)
     if key not in _TILE_SCALED:
-        _TILE_SCALED[key] = _TILE_RAW[name].resize(
-            (w, h), Image.Resampling.LANCZOS)
+        sprite = _TILE_RAW[name].resize((w, h), Image.Resampling.LANCZOS)
+        if name not in ("_back", "_front", "_blank"):
+            base = _TILE_RAW["_front"].resize((w, h), Image.Resampling.LANCZOS).copy()
+            base.paste(sprite, (0, 0), sprite)
+            sprite = base
+        _TILE_SCALED[key] = sprite
     return _TILE_SCALED[key]
 
 
@@ -309,21 +319,21 @@ def _render_zone(player, name: str, seat: int, is_self: bool,
     edge after rotation) and river near the top (= inner edge)."""
     zone = Image.new("RGBA", (zone_w, zone_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(zone)
-    f_name = _font(18)
-    f_small = _font(14)
+    f_name = _font(22)
+    f_small = _font(18)
 
     hw, hh = (HAND_SELF_W, HAND_SELF_H) if is_self \
         else (HAND_OTHER_W, HAND_OTHER_H)
 
     # vertical slots inside the zone (top → bottom):
-    #   [river (6 cols × up to 4 rows)]
+    #   [river (RIVER_COLS × up to 3 rows)]
     #   [name / tags]
     #   [hand]
-    river_cols = 6
-    river_rows_max = 4
+    river_cols = RIVER_COLS
+    river_rows_max = 3
     river_h_max = river_rows_max * (RIVER_H + 1)
     hand_h = hh
-    name_h = 22
+    name_h = 26
     pad = 8
 
     # place hand first (anchored to bottom)
@@ -335,11 +345,10 @@ def _render_zone(player, name: str, seat: int, is_self: bool,
     if avail_above_name > river_h_max + pad:
         river_y = max(pad, name_y - pad - river_h_max)
 
-    # ---- river (centered near the top of the zone) -------------------
+    # ---- river (shifted left, meld space to the right) ---------------
     river_grid_w = river_cols * (RIVER_W + 1)
-    river_x = (zone_w - river_grid_w - 220) // 2  # leave room for melds
-    if river_x < pad:
-        river_x = pad
+    meld_reserve = 180
+    river_x = max(pad, (zone_w - river_grid_w - meld_reserve) // 2)
     _draw_river_grid(zone, player.river, river_x, river_y, cols=river_cols)
 
     # ---- melds (right of river, same vertical region) ----------------
@@ -347,23 +356,24 @@ def _render_zone(player, name: str, seat: int, is_self: bool,
         meld_x = river_x + river_grid_w + 20
         _draw_melds(zone, player.melds, meld_x, river_y, seat)
 
-    # ---- name / tags -------------------------------------------------
+    # ---- name / tags (bright text to read on felt) -------------------
     tag_text = name
-    draw.text((pad + 12, name_y + 2), tag_text, font=f_name, fill=COLOR_TEXT)
+    draw.text((pad + 12, name_y + 2), tag_text,
+              font=f_name, fill=COLOR_TEXT_FELT)
     tag_x = pad + 12 + int(draw.textlength(tag_text, font=f_name)) + 10
     if is_dealer:
-        draw.text((tag_x, name_y + 4), "親", font=f_small, fill=COLOR_DEALER)
-        tag_x += 28
+        draw.text((tag_x, name_y + 6), "親", font=f_small, fill=COLOR_DEALER)
+        tag_x += 32
     if player.riichi:
-        draw.text((tag_x, name_y + 4), "立直",
+        draw.text((tag_x, name_y + 6), "立直",
                   font=f_small, fill=COLOR_RIICHI)
-        tag_x += 44
+        tag_x += 56
     # score shown at right edge of name row for others; self's score is
     # also on the center panel, so no redundancy problem
     score_str = f"{player.score:,}"
     sw = int(draw.textlength(score_str, font=f_name))
     draw.text((zone_w - pad - 12 - sw, name_y + 2),
-              score_str, font=f_name, fill=COLOR_MUTED)
+              score_str, font=f_name, fill=COLOR_TEXT_FELT)
 
     # ---- hand --------------------------------------------------------
     hand_tiles = list(player.hand)
