@@ -1,293 +1,461 @@
-"""Render a mahjong board snapshot as PNG using Pillow primitives.
+"""Render a mahjong board snapshot as a square PNG that mimics a 雀卓.
 
-No external tile sprites or CJK fonts required: each tile is drawn as a
-rounded rectangle with its 2-char label (1m, 5p, E, S, W, N, P, F, C,
-or 5mr for aka). This keeps the renderer portable and makes it easy to
-run inside the VM where only DejaVu / Liberation fonts are available.
+Layout (1200 × 1200):
+  - 4 player zones around the edges, each rotated so the owner sits at
+    their physical side of the table (self at bottom)
+  - center panel with round / honba / kyotaku / dora / 4-player scores
+    (rank + score + diff from 25000)
+  - footer line with Chose / Best / loss values
+
+Tile sprites (public domain) are bundled in deploy/vm/tile_assets/.
 """
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-# ---- constants -------------------------------------------------------
+# ---- geometry --------------------------------------------------------
 
-HAND_W, HAND_H = 42, 60
-RIVER_W, RIVER_H = 28, 40
-MELD_W, MELD_H = 28, 40
-MARGIN = 6
-LINE_GAP = 10
-
-COLOR_BG = (245, 245, 240)
-COLOR_TILE_BG = (255, 255, 255)
-COLOR_TILE_BORDER = (120, 120, 120)
-COLOR_TILE_CALLED = (210, 210, 210)
-COLOR_CHOSE = (220, 40, 40)       # red
-COLOR_BEST = (40, 160, 40)        # green
-COLOR_DORA = (230, 180, 40)       # gold
-COLOR_RIICHI = (210, 90, 160)
-COLOR_TEXT = (30, 30, 30)
+CANVAS_W = 1200
+CANVAS_H = 1260  # 1200 playing area + 60 footer
+BG_FELT = (22, 85, 55)       # table felt
+BG_PANEL = (240, 238, 228)
+BG_FOOTER = (252, 252, 248)
+COLOR_TEXT = (28, 28, 28)
 COLOR_MUTED = (110, 110, 110)
-SUIT_COLOR = {
-    "m": (30, 30, 30),
-    "p": (30, 70, 160),
-    "s": (40, 120, 40),
-}
-HONOR_COLOR = {
-    "E": (30, 30, 30), "S": (30, 30, 30), "W": (30, 30, 30), "N": (30, 30, 30),
-    "P": (150, 150, 150), "F": (40, 120, 40), "C": (200, 40, 40),
-}
+COLOR_CHOSE = (210, 40, 40)
+COLOR_BEST = (40, 160, 40)
+COLOR_RIICHI = (210, 90, 160)
+COLOR_DEALER = (200, 140, 30)
+COLOR_DIFF_POS = (30, 130, 30)
+COLOR_DIFF_NEG = (190, 30, 30)
 
+HAND_SELF_W, HAND_SELF_H = 48, 64     # self: face-up, prominent
+HAND_OTHER_W, HAND_OTHER_H = 28, 38   # others: tile backs
+RIVER_W, RIVER_H = 30, 40
+MELD_W, MELD_H = 30, 40
 
-LATIN_FONT_PATHS = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-)
+# Zone sizes (pre-rotation). `H` is "depth" (distance from table center
+# to outer edge). `W` is "width" along the table edge.
+TB_ZONE_W, TB_ZONE_H = 1200, 400      # top/bottom
+LR_ZONE_W, LR_ZONE_H = 400, 350       # left/right (W becomes vertical after rotate)
+
+# center panel sits inside the square bounded by the 4 zones
+PLAY_H = CANVAS_H - 60                # bottom 60px reserved for footer
+CENTER_RECT = (LR_ZONE_H, TB_ZONE_H,
+               CANVAS_W - LR_ZONE_H, PLAY_H - TB_ZONE_H)
+FOOTER_H = 60
+FOOTER_Y = CANVAS_H - FOOTER_H
+
+ASSETS_DIR = Path(__file__).resolve().parent / "tile_assets"
+
+# ---- fonts -----------------------------------------------------------
+
 CJK_FONT_PATHS = (
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/fonts-japanese-gothic.ttf",
-    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
-    # WSL dev fallback: Windows side Noto JP
     "/mnt/c/Windows/Fonts/NotoSansJP-VF.ttf",
-    # In-repo dev fallback if available
     "/home/tatsuya/code/ai_assist/.venv/lib/python3.12/site-packages/japanize_matplotlib/fonts/ipaexg.ttf",
+)
+LATIN_FONT_PATHS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 )
 
 
-def _find_font(paths: tuple[str, ...]) -> str | None:
+def _find_font(paths):
     for p in paths:
         if Path(p).exists():
             return p
     return None
 
 
-def _font(size: int, cjk: bool = False) -> ImageFont.ImageFont:
-    paths = CJK_FONT_PATHS if cjk else LATIN_FONT_PATHS
-    p = _find_font(paths)
-    if p:
-        return ImageFont.truetype(p, size)
-    # fall back the other way (e.g. local dev with only CJK available)
-    p = _find_font(LATIN_FONT_PATHS if cjk else CJK_FONT_PATHS)
-    if p:
-        return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+_FONT_CACHE: dict[tuple[int, bool], ImageFont.ImageFont] = {}
 
 
-def _tile_colors(label: str):
+def _font(size: int, cjk: bool = True) -> ImageFont.ImageFont:
+    key = (size, cjk)
+    if key not in _FONT_CACHE:
+        path = _find_font(CJK_FONT_PATHS if cjk else LATIN_FONT_PATHS) \
+               or _find_font(LATIN_FONT_PATHS if cjk else CJK_FONT_PATHS)
+        _FONT_CACHE[key] = ImageFont.truetype(path, size) if path \
+            else ImageFont.load_default()
+    return _FONT_CACHE[key]
+
+
+# ---- tile loader -----------------------------------------------------
+
+_TILE_RAW: dict[str, Image.Image] = {}
+_TILE_SCALED: dict[tuple[str, int, int], Image.Image] = {}
+
+
+def _load_raw() -> None:
+    if _TILE_RAW:
+        return
+    for p in ASSETS_DIR.glob("*.png"):
+        _TILE_RAW[p.stem] = Image.open(p).convert("RGBA")
+
+
+def _tile(name: str, w: int, h: int) -> Image.Image:
+    """Return tile sprite scaled to (w, h). `name` is '1m', '5pr', 'E',
+    'P', or '_back' / '_front' / '_blank'."""
+    _load_raw()
+    if name not in _TILE_RAW:
+        name = "_blank"
+    key = (name, w, h)
+    if key not in _TILE_SCALED:
+        _TILE_SCALED[key] = _TILE_RAW[name].resize(
+            (w, h), Image.Resampling.LANCZOS)
+    return _TILE_SCALED[key]
+
+
+def _tile_label_to_sprite(label: str) -> str:
+    """Epsilon tile label to sprite name. Handles aka (e.g. '5mr')."""
     if not label:
-        return COLOR_TEXT, False
-    s = label
-    aka = s.endswith("r")
-    if aka:
-        s = s[:-1]
-    if len(s) == 2 and s[1] in "mps":
-        c = SUIT_COLOR[s[1]]
-        if aka:
-            c = (200, 40, 40)
-        return c, aka
-    if s in HONOR_COLOR:
-        return HONOR_COLOR[s], False
-    return COLOR_TEXT, False
+        return "_blank"
+    if label.endswith("r") and len(label) == 3 and label[1] in "mps":
+        return label  # '5mr' / '5pr' / '5sr' — direct sprite
+    return label
 
 
-def _draw_tile(draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int,
-               label: str, *, called: bool = False,
-               border: tuple | None = None, border_width: int = 1,
-               face_font: ImageFont.ImageFont | None = None,
-               face: str | None = None) -> None:
-    bg = COLOR_TILE_CALLED if called else COLOR_TILE_BG
-    outline = border if border else COLOR_TILE_BORDER
-    bw = border_width if border else 1
-    draw.rounded_rectangle([x, y, x + w, y + h],
-                           radius=4, fill=bg, outline=outline, width=bw)
-    if label and face_font and face is not None:
-        color, _ = _tile_colors(label)
-        bbox = draw.textbbox((0, 0), face, font=face_font)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        tx = x + (w - tw) // 2 - bbox[0]
-        ty = y + (h - th) // 2 - bbox[1] - 1
-        draw.text((tx, ty), face, font=face_font, fill=color)
+# ---- primitives ------------------------------------------------------
+
+def _paste_tile(canvas: Image.Image, sprite: Image.Image, x: int, y: int,
+                *, border: tuple | None = None, border_w: int = 3,
+                called: bool = False) -> None:
+    canvas.paste(sprite, (x, y), sprite)
+    draw = ImageDraw.Draw(canvas)
+    w, h = sprite.size
+    if called:
+        draw.rectangle([x, y, x + w - 1, y + h - 1],
+                       outline=(140, 140, 140), width=1)
+    if border:
+        draw.rectangle([x - border_w, y - border_w,
+                        x + w + border_w, y + h + border_w],
+                       outline=border, width=border_w)
 
 
-def _tile_face(label: str) -> str:
-    """How the tile should read inside the box: '1m', '5p', 'E', 'P', '5r'."""
-    if not label:
-        return ""
-    s = label
-    if s.endswith("r") and len(s) == 3 and s[1] in "mps":
-        return f"5{s[1]}"  # red 5; same reading, caller colors it red
-    return s
-
-
-def _draw_tiles_row(draw, font, x0: int, y0: int, tiles: list[str],
-                    tile_w: int, tile_h: int, *,
-                    called_flags: list[bool] | None = None,
-                    borders: dict[int, tuple] | None = None,
-                    gap: int = 2) -> int:
+def _row_of_tiles(zone: Image.Image, tiles: list[str], x0: int, y0: int,
+                  tile_w: int, tile_h: int, *,
+                  gap: int = 1, backs: bool = False,
+                  called_flags: list[bool] | None = None,
+                  highlight: dict[int, tuple] | None = None) -> int:
     x = x0
     for i, t in enumerate(tiles):
-        called = bool(called_flags and called_flags[i])
-        b = borders.get(i) if borders else None
-        _draw_tile(draw, x, y0, tile_w, tile_h, t,
-                   called=called, border=b,
-                   border_width=3 if b else 1,
-                   face_font=font, face=_tile_face(t))
+        sprite_name = "_back" if backs else _tile_label_to_sprite(t)
+        sprite = _tile(sprite_name, tile_w, tile_h)
+        called = bool(called_flags and i < len(called_flags) and called_flags[i])
+        border = highlight.get(i) if highlight else None
+        _paste_tile(zone, sprite, x, y0, border=border, called=called)
         x += tile_w + gap
     return x
 
 
-def _river_entries(river: list) -> tuple[list[str], list[bool]]:
-    tiles, called = [], []
+# ---- zone (per-player) -----------------------------------------------
+
+def _river_tiles(river: list) -> tuple[list[str], list[bool], list[bool]]:
+    tiles, called, riichi = [], [], []
     for r in river:
         tiles.append(r.get("tile", "?"))
         called.append(bool(r.get("called")))
-    return tiles, called
+        riichi.append(bool(r.get("riichi")))
+    return tiles, called, riichi
 
 
-ROUND_LABEL_ASCII = ("E", "S", "W", "N")
+def _meld_tiles(meld: dict) -> list[str]:
+    tiles = meld.get("tiles") or meld.get("hand") or []
+    return [str(t) for t in tiles]
 
 
-def _round_ascii(round_index: int, honba: int) -> str:
+def _draw_river_grid(zone: Image.Image, river_entries: list,
+                     x0: int, y0: int, cols: int = 6) -> None:
+    tiles, called, riichi = _river_tiles(river_entries)
+    for i, t in enumerate(tiles):
+        col = i % cols
+        row = i // cols
+        sprite = _tile(_tile_label_to_sprite(t), RIVER_W, RIVER_H)
+        # riichi-declared tile sits rotated sideways; show that by
+        # drawing a slightly tilted "marker" since real rotation shifts
+        # the grid. Here we just color-outline it to flag it.
+        x = x0 + col * (RIVER_W + 1)
+        y = y0 + row * (RIVER_H + 1)
+        border = COLOR_RIICHI if (i < len(riichi) and riichi[i]) else None
+        _paste_tile(zone, sprite, x, y,
+                    called=called[i] if i < len(called) else False,
+                    border=border, border_w=2)
+
+
+def _draw_melds(zone: Image.Image, melds: list[dict],
+                x0: int, y0: int) -> None:
+    x = x0
+    for meld in melds:
+        mtype = meld.get("type", "")
+        tiles = _meld_tiles(meld)
+        for i, t in enumerate(tiles):
+            # ankan: show middle two tiles as backs (conventional)
+            is_back = (mtype == "ANKAN" and i in (0, 3))
+            sprite_name = "_back" if is_back else _tile_label_to_sprite(t)
+            sprite = _tile(sprite_name, MELD_W, MELD_H)
+            _paste_tile(zone, sprite, x, y0)
+            x += MELD_W + 1
+        x += 8  # space between melds
+
+
+def _render_zone(player, name: str, is_self: bool,
+                 is_dealer: bool, chose_tile: str | None,
+                 best_tile: str | None,
+                 chose_is_mine: bool, best_is_mine: bool,
+                 zone_w: int, zone_h: int) -> Image.Image:
+    """Render one player's strip, with hand at the bottom edge (= outer
+    edge after rotation) and river near the top (= inner edge)."""
+    zone = Image.new("RGBA", (zone_w, zone_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(zone)
+    f_name = _font(18)
+    f_small = _font(14)
+
+    hw, hh = (HAND_SELF_W, HAND_SELF_H) if is_self \
+        else (HAND_OTHER_W, HAND_OTHER_H)
+
+    # vertical slots inside the zone (top → bottom):
+    #   [river (6 cols × up to 4 rows)]
+    #   [name / tags]
+    #   [hand]
+    river_cols = 6
+    river_rows_max = 4
+    river_h_max = river_rows_max * (RIVER_H + 1)
+    hand_h = hh
+    name_h = 22
+    pad = 8
+
+    # place hand first (anchored to bottom)
+    hand_y = zone_h - pad - hand_h
+    name_y = hand_y - pad - name_h
+    river_y = pad
+    # if there's room, push river slightly toward the name row
+    avail_above_name = name_y - river_y
+    if avail_above_name > river_h_max + pad:
+        river_y = max(pad, name_y - pad - river_h_max)
+
+    # ---- river (centered near the top of the zone) -------------------
+    river_grid_w = river_cols * (RIVER_W + 1)
+    river_x = (zone_w - river_grid_w - 220) // 2  # leave room for melds
+    if river_x < pad:
+        river_x = pad
+    _draw_river_grid(zone, player.river, river_x, river_y, cols=river_cols)
+
+    # ---- melds (right of river, same vertical region) ----------------
+    if player.melds:
+        meld_x = river_x + river_grid_w + 20
+        _draw_melds(zone, player.melds, meld_x, river_y)
+
+    # ---- name / tags -------------------------------------------------
+    tag_text = name
+    draw.text((pad + 12, name_y + 2), tag_text, font=f_name, fill=COLOR_TEXT)
+    tag_x = pad + 12 + int(draw.textlength(tag_text, font=f_name)) + 10
+    if is_dealer:
+        draw.text((tag_x, name_y + 4), "親", font=f_small, fill=COLOR_DEALER)
+        tag_x += 28
+    if player.riichi:
+        draw.text((tag_x, name_y + 4), "立直",
+                  font=f_small, fill=COLOR_RIICHI)
+        tag_x += 44
+    # score shown at right edge of name row for others; self's score is
+    # also on the center panel, so no redundancy problem
+    score_str = f"{player.score:,}"
+    sw = int(draw.textlength(score_str, font=f_name))
+    draw.text((zone_w - pad - 12 - sw, name_y + 2),
+              score_str, font=f_name, fill=COLOR_MUTED)
+
+    # ---- hand --------------------------------------------------------
+    hand_tiles = list(player.hand)
+    if is_self:
+        n_hand = len(hand_tiles)
+        total_w = n_hand * (hw + 2)
+        draw_tile = player.draw
+        if draw_tile:
+            total_w += 22 + hw
+        hand_x = (zone_w - total_w) // 2
+        highlights: dict[int, tuple] = {}
+        if chose_is_mine and chose_tile:
+            for i, t in enumerate(hand_tiles):
+                if _tile_label_to_sprite(t) == _tile_label_to_sprite(chose_tile):
+                    highlights[i] = COLOR_CHOSE
+                    break
+        if best_is_mine and best_tile and best_tile != chose_tile:
+            for i, t in enumerate(hand_tiles):
+                if _tile_label_to_sprite(t) == _tile_label_to_sprite(best_tile):
+                    if i not in highlights:
+                        highlights[i] = COLOR_BEST
+                        break
+        cursor = _row_of_tiles(zone, hand_tiles, hand_x, hand_y,
+                               hw, hh, gap=2, highlight=highlights)
+        if draw_tile:
+            cursor += 20
+            draw.line([(cursor - 10, hand_y + 4),
+                       (cursor - 10, hand_y + hh - 4)],
+                      fill=(100, 100, 100), width=2)
+            db = None
+            if chose_is_mine and chose_tile and \
+                    _tile_label_to_sprite(draw_tile) == _tile_label_to_sprite(chose_tile):
+                db = COLOR_CHOSE
+            elif best_is_mine and best_tile and \
+                    _tile_label_to_sprite(draw_tile) == _tile_label_to_sprite(best_tile):
+                db = COLOR_BEST
+            sprite = _tile(_tile_label_to_sprite(draw_tile), hw, hh)
+            _paste_tile(zone, sprite, cursor, hand_y, border=db)
+    else:
+        n = len(hand_tiles) + (1 if player.draw else 0)
+        total_w = n * (hw + 1)
+        hand_x = (zone_w - total_w) // 2
+        for i in range(n):
+            sprite = _tile("_back", hw, hh)
+            _paste_tile(zone, sprite, hand_x + i * (hw + 1), hand_y)
+
+    return zone
+
+
+# ---- center panel ----------------------------------------------------
+
+ROUND_WIND = ("東", "南", "西", "北")
+SEAT_WIND = ("東", "南", "西", "北")
+
+
+def _round_label_jp(round_index: int, honba: int) -> str:
     g = round_index // 4
     k = (round_index % 4) + 1
-    return f"{ROUND_LABEL_ASCII[g]}{k}-{honba}"
+    return f"{ROUND_WIND[g]}{k} 局 {honba} 本場"
 
 
-def _meld_tiles(meld: dict) -> tuple[list[str], list[bool]]:
-    tiles = meld.get("tiles") or meld.get("hand") or []
-    tiles = [str(t) for t in tiles]
-    # mark the called tile if encoded (some melds have a "called" flag per
-    # tile; here we leave them all un-called for display simplicity)
-    return tiles, [False] * len(tiles)
+def _draw_center(canvas: Image.Image, state, names: list[str],
+                 my_seat: int, turn: int) -> None:
+    left, top, right, bottom = CENTER_RECT
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle([left, top, right, bottom],
+                           radius=16, fill=BG_PANEL,
+                           outline=(180, 180, 180), width=2)
+
+    f_round = _font(26)
+    f_score = _font(22)
+    f_diff = _font(16)
+    f_small = _font(16)
+
+    # round / honba
+    rl = _round_label_jp(state.round_index, state.honba)
+    draw.text((left + 24, top + 20), rl, font=f_round, fill=COLOR_TEXT)
+    # kyotaku / wall / turn
+    sub = f"{turn}巡目  牌山{state.remaining}  供託{state.kyotaku}"
+    draw.text((left + 24, top + 60), sub, font=f_small, fill=COLOR_MUTED)
+
+    # dora indicator(s)
+    dora_x = left + 24
+    dora_y = top + 100
+    draw.text((dora_x, dora_y + 8), "ドラ:", font=f_small, fill=COLOR_TEXT)
+    for i, dt in enumerate(state.dora):
+        sprite = _tile(_tile_label_to_sprite(dt), 40, 54)
+        _paste_tile(canvas, sprite,
+                    dora_x + 56 + i * 44, dora_y - 2,
+                    border=(230, 180, 40), border_w=2)
+
+    # scores table — rank order: top (rank 1) to bottom (rank 4)
+    ranked = sorted(range(4), key=lambda s: -state.players[s].score)
+    rank_digits = ("①", "②", "③", "④")
+    tbl_y = top + 180
+    row_h = 48
+    for r_idx, s in enumerate(ranked):
+        y = tbl_y + r_idx * row_h
+        p = state.players[s]
+        diff = p.score - 25000
+        prefix = rank_digits[r_idx]
+        tag_me = "（自分）" if s == my_seat else ""
+        tag_dealer = "・親" if s == state.dealer else ""
+        tag_riichi = "・立直" if p.riichi else ""
+        line = f"{prefix} {names[s]}{tag_dealer}{tag_me}{tag_riichi}"
+        draw.text((left + 24, y + 4), line, font=f_small, fill=COLOR_TEXT)
+        score_str = f"{p.score:,}"
+        sw = int(draw.textlength(score_str, font=f_score))
+        draw.text((right - 24 - sw - 100, y), score_str,
+                  font=f_score, fill=COLOR_TEXT)
+        diff_col = COLOR_DIFF_POS if diff > 0 else (
+            COLOR_DIFF_NEG if diff < 0 else COLOR_MUTED)
+        diff_str = f"{diff:+,}" if diff else "±0"
+        dw = int(draw.textlength(diff_str, font=f_diff))
+        draw.text((right - 24 - dw, y + 4), diff_str,
+                  font=f_diff, fill=diff_col)
 
 
-def _player_header(seat: int, name: str, score: int, dealer_seat: int,
-                   my_seat: int, riichi: bool) -> str:
-    tag = " (dealer)" if seat == dealer_seat else ""
-    you = "  <- you" if seat == my_seat else ""
-    riichi_tag = "  [RIICHI]" if riichi else ""
-    return f"{name}{tag}  {score:,}{riichi_tag}{you}"
+# ---- footer ---------------------------------------------------------
+
+def _draw_footer(canvas: Image.Image, chose_label: str, best_label: str,
+                 loss_delta: float) -> None:
+    draw = ImageDraw.Draw(canvas)
+    f = _font(20)
+    draw.rectangle([0, FOOTER_Y, CANVAS_W, CANVAS_H],
+                   fill=BG_FOOTER, outline=(200, 200, 200))
+    y = FOOTER_Y + 14
+    x = 24
+    draw.text((x, y), "選択:", font=f, fill=COLOR_TEXT)
+    x += int(draw.textlength("選択: ", font=f))
+    draw.text((x, y), chose_label, font=f, fill=COLOR_CHOSE)
+    x += int(draw.textlength(chose_label + "  ", font=f))
+    draw.text((x, y), "推奨:", font=f, fill=COLOR_TEXT)
+    x += int(draw.textlength("推奨: ", font=f))
+    draw.text((x, y), best_label, font=f, fill=COLOR_BEST)
+    x += int(draw.textlength(best_label + "    ", font=f))
+    draw.text((x, y), f"loss={loss_delta:.4f}",
+              font=f, fill=COLOR_TEXT)
+
+
+# ---- compositor ------------------------------------------------------
+
+def _relative(seat: int, my_seat: int) -> str:
+    rel = (seat - my_seat) % 4
+    return ("self", "shimo", "toi", "kami")[rel]
 
 
 def render_decision(*, state, my_seat: int, names: list[str],
                     chose_label: str, best_label: str, loss_delta: float,
                     chose_tile: str | None, best_tile: str | None,
                     turn: int) -> Image.Image:
-    W, H = 1280, 900
-    img = Image.new("RGB", (W, H), COLOR_BG)
-    draw = ImageDraw.Draw(img)
-    f_head = _font(22, cjk=True)
-    f_sub = _font(16, cjk=True)
-    f_tile_hand = _font(22)
-    f_tile_small = _font(14)
-    f_text = _font(16, cjk=True)
+    canvas = Image.new("RGB", (CANVAS_W, CANVAS_H), BG_FELT)
 
-    # --- header ----------------------------------------------------------
-    y = MARGIN
-    rl = _round_ascii(state.round_index, state.honba)
-    header = (f"Round {rl}   Turn {turn}   Wall {state.remaining}   "
-              f"Honba {state.honba}   Kyotaku {state.kyotaku}")
-    draw.text((MARGIN, y), header, font=f_head, fill=COLOR_TEXT)
-    # dora shown as mini tiles on the right
-    dora_x = W - MARGIN - len(state.dora) * (RIVER_W + 2) - 70
-    draw.text((dora_x - 50, y + 2), "Dora:", font=f_text, fill=COLOR_TEXT)
-    for i, dt in enumerate(state.dora):
-        _draw_tile(draw, dora_x + i * (RIVER_W + 2), y - 2,
-                   RIVER_W, RIVER_H, dt,
-                   border=COLOR_DORA, border_width=2,
-                   face_font=f_tile_small, face=_tile_face(dt))
-    y += 32
-
-    # --- player order: self first then shimocha/toimen/kamicha ---------
-    # display order = [0, 1, 2, 3] by seat for readability (seat index labeled)
-    y += 6
     for seat in range(4):
-        p = state.players[seat]
-        hd = _player_header(seat, names[seat], p.score,
-                            state.dealer, my_seat, p.riichi)
-        draw.text((MARGIN, y), f"[{seat}] {hd}", font=f_sub, fill=COLOR_TEXT)
-        y += 22
+        rel = _relative(seat, my_seat)
+        is_self = (rel == "self")
+        if rel in ("self", "toi"):
+            zone_w, zone_h = TB_ZONE_W, TB_ZONE_H
+        else:
+            zone_w, zone_h = LR_ZONE_W, LR_ZONE_H
 
-        # melds
-        meld_x = MARGIN + 30
-        if p.melds:
-            draw.text((MARGIN, y + 8), "melds:", font=f_text, fill=COLOR_MUTED)
-            cx = meld_x + 50
-            for meld in p.melds:
-                tiles, _ = _meld_tiles(meld)
-                mtype = meld.get("type", "")
-                draw.text((cx, y + 6), mtype, font=f_text, fill=COLOR_MUTED)
-                cx += 44
-                cx = _draw_tiles_row(draw, f_tile_small, cx, y + 2,
-                                     tiles, MELD_W, MELD_H)
-                cx += 10
-        # rivers
-        tiles, called = _river_entries(p.river)
-        draw.text((MARGIN, y + 48), "river:", font=f_text, fill=COLOR_MUTED)
-        _draw_tiles_row(draw, f_tile_small, MARGIN + 50, y + 42,
-                        tiles, RIVER_W, RIVER_H, called_flags=called)
-        y += 96
+        zone = _render_zone(
+            state.players[seat], names[seat],
+            is_self=is_self, is_dealer=(seat == state.dealer),
+            chose_tile=chose_tile, best_tile=best_tile,
+            chose_is_mine=is_self, best_is_mine=is_self,
+            zone_w=zone_w, zone_h=zone_h,
+        )
 
-    # --- my hand ---------------------------------------------------------
-    y += 10
-    draw.text((MARGIN, y), f"YOUR HAND  (seat {my_seat}):",
-              font=f_head, fill=COLOR_TEXT)
-    y += 30
-    me = state.players[my_seat]
-    hand_tiles = list(me.hand)
-    borders: dict[int, tuple] = {}
-    # highlight chose / best among hand tiles (first matching position)
-    def _first_match(tile_list: list[str], face: str) -> int | None:
-        for i, t in enumerate(tile_list):
-            if _tile_face(t) == face:
-                return i
-        return None
-    if chose_tile:
-        i = _first_match(hand_tiles, chose_tile)
-        if i is not None:
-            borders[i] = COLOR_CHOSE
-    if best_tile and best_tile != chose_tile:
-        i = _first_match(hand_tiles, best_tile)
-        if i is not None:
-            borders[i] = COLOR_BEST
-    cursor = _draw_tiles_row(draw, f_tile_hand, MARGIN, y, hand_tiles,
-                             HAND_W, HAND_H, borders=borders, gap=3)
+        if rel == "self":
+            canvas.paste(zone, (0, PLAY_H - TB_ZONE_H), zone)
+        elif rel == "toi":
+            rotated = zone.rotate(180, expand=True)
+            canvas.paste(rotated, (0, 0), rotated)
+        elif rel == "shimo":
+            rotated = zone.rotate(90, expand=True)  # CCW: LR_W×LR_H → LR_H×LR_W
+            canvas.paste(rotated, (CANVAS_W - LR_ZONE_H, TB_ZONE_H), rotated)
+        else:  # kami
+            rotated = zone.rotate(-90, expand=True)  # CW
+            canvas.paste(rotated, (0, TB_ZONE_H), rotated)
 
-    # draw tile (pending), separated from the sorted hand
-    if me.draw:
-        cursor += 24
-        draw.line([cursor - 12, y + 10, cursor - 12, y + HAND_H - 10],
-                  fill=COLOR_MUTED, width=1)
-        draw_border = None
-        if chose_tile and _tile_face(me.draw) == chose_tile:
-            draw_border = COLOR_CHOSE
-        elif best_tile and _tile_face(me.draw) == best_tile:
-            draw_border = COLOR_BEST
-        _draw_tile(draw, cursor, y, HAND_W, HAND_H, me.draw,
-                   border=draw_border, border_width=3 if draw_border else 1,
-                   face_font=f_tile_hand, face=_tile_face(me.draw))
-        draw.text((cursor, y + HAND_H + 4), "drew",
-                  font=f_sub, fill=COLOR_MUTED)
+    _draw_center(canvas, state, names, my_seat, turn)
+    _draw_footer(canvas, chose_label, best_label, loss_delta)
 
-    # --- decision summary ------------------------------------------------
-    y += HAND_H + 36
-    draw.text((MARGIN, y),
-              f"Chose:  {chose_label}", font=f_head, fill=COLOR_CHOSE)
-    y += 28
-    draw.text((MARGIN, y),
-              f"Best:   {best_label}", font=f_head, fill=COLOR_BEST)
-    y += 28
-    draw.text((MARGIN, y),
-              f"Loss:   {loss_delta:.4f}", font=f_head, fill=COLOR_TEXT)
-    return img
+    return canvas
 
 
 def render_png_bytes(**kwargs) -> bytes:
-    import io
     img = render_decision(**kwargs)
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
