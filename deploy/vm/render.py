@@ -36,6 +36,7 @@ HAND_SELF_W, HAND_SELF_H = 48, 64     # self: face-up, prominent
 HAND_OTHER_W, HAND_OTHER_H = 28, 38   # others: tile backs
 RIVER_W, RIVER_H = 30, 40
 MELD_W, MELD_H = 30, 40
+RIVER_COLS = 7                         # 雀魂 convention: 7 tiles per row
 
 # Zone sizes (pre-rotation). `H` is "depth" (distance from table center
 # to outer edge). `W` is "width" along the table edge.
@@ -138,6 +139,14 @@ def _paste_tile(canvas: Image.Image, sprite: Image.Image, x: int, y: int,
                        outline=border, width=border_w)
 
 
+def _dim(sprite: Image.Image, alpha_mul: float = 0.55) -> Image.Image:
+    img = sprite.copy()
+    r, g, b, a = img.split()
+    a = a.point(lambda v: int(v * alpha_mul))
+    img.putalpha(a)
+    return img
+
+
 def _row_of_tiles(zone: Image.Image, tiles: list[str], x0: int, y0: int,
                   tile_w: int, tile_h: int, *,
                   gap: int = 1, backs: bool = False,
@@ -171,40 +180,127 @@ def _meld_tiles(meld: dict) -> list[str]:
 
 
 def _draw_river_grid(zone: Image.Image, river_entries: list,
-                     x0: int, y0: int, cols: int = 6) -> None:
-    tiles, called, riichi = _river_tiles(river_entries)
-    for i, t in enumerate(tiles):
-        col = i % cols
-        row = i // cols
-        sprite = _tile(_tile_label_to_sprite(t), RIVER_W, RIVER_H)
-        # riichi-declared tile sits rotated sideways; show that by
-        # drawing a slightly tilted "marker" since real rotation shifts
-        # the grid. Here we just color-outline it to flag it.
-        x = x0 + col * (RIVER_W + 1)
-        y = y0 + row * (RIVER_H + 1)
-        border = COLOR_RIICHI if (i < len(riichi) and riichi[i]) else None
-        _paste_tile(zone, sprite, x, y,
-                    called=called[i] if i < len(called) else False,
-                    border=border, border_w=2)
+                     x0: int, y0: int, cols: int = RIVER_COLS) -> None:
+    """Row-by-row river layout. The riichi declaration tile is laid
+    sideways, consuming one extra cell slot in its row. Tsumogiri tiles
+    are rendered dim."""
+    row_max_w = cols * (RIVER_W + 1) - 1
+    row = 0
+    cursor_x = 0
+    for r in river_entries:
+        tile = r.get("tile", "?")
+        is_riichi = bool(r.get("riichi"))
+        is_tsumogiri = bool(r.get("tsumogiri"))
+        is_called = bool(r.get("called"))
+        if is_riichi:
+            tw, th = RIVER_H, RIVER_W   # 90° (wider, shorter)
+            y_offset = (RIVER_H - RIVER_W) // 2  # vertically center
+        else:
+            tw, th = RIVER_W, RIVER_H
+            y_offset = 0
+        # wrap to a new row if this one doesn't fit
+        if cursor_x + tw > row_max_w and cursor_x > 0:
+            row += 1
+            cursor_x = 0
+        x = x0 + cursor_x
+        y = y0 + row * (RIVER_H + 1) + y_offset
+        sprite = _tile(_tile_label_to_sprite(tile), tw, th)
+        if is_tsumogiri:
+            sprite = _dim(sprite)
+        _paste_tile(zone, sprite, x, y, called=is_called)
+        cursor_x += tw + 1
 
 
 def _draw_melds(zone: Image.Image, melds: list[dict],
-                x0: int, y0: int) -> None:
+                x0: int, y0: int, owner_seat: int) -> int:
+    """Draw all of owner's melds. Returns the right edge of the final
+    meld. `y0` is the vertical slot where upright tiles rest; rotated
+    (called) tiles sit on the same baseline (their bottom aligns with
+    `y0 + MELD_H`)."""
     x = x0
     for meld in melds:
-        mtype = meld.get("type", "")
-        tiles = _meld_tiles(meld)
-        for i, t in enumerate(tiles):
-            # ankan: show middle two tiles as backs (conventional)
-            is_back = (mtype == "ANKAN" and i in (0, 3))
-            sprite_name = "_back" if is_back else _tile_label_to_sprite(t)
-            sprite = _tile(sprite_name, MELD_W, MELD_H)
+        x = _draw_one_meld(zone, meld, x, y0, owner_seat) + 10
+    return x
+
+
+def _called_position(mtype: str, tiles: list, from_seat: int,
+                     owner_seat: int) -> int | None:
+    """Index within `tiles` where the called tile should be rotated.
+    None = no rotation (ankan)."""
+    if mtype == "ANKAN":
+        return None
+    if mtype == "CHI":
+        # chi only legal from kamicha; called always leftmost
+        return 0
+    rel = (from_seat - owner_seat) % 4
+    n = len(tiles)
+    if rel == 3:          # kamicha → left
+        return 0
+    if rel == 2:          # toimen → middle (pon/daiminkan)
+        return n // 2
+    return n - 1          # shimocha → right
+
+
+def _draw_one_meld(zone: Image.Image, meld: dict, x0: int, y0: int,
+                   owner_seat: int) -> int:
+    mtype = meld.get("type", "")
+    tiles = _meld_tiles(meld)
+    called_idx = meld.get("calledIndex", 0)
+    added_idx = meld.get("addedIndex", -1)
+    from_seat = meld.get("from", owner_seat)
+
+    disp_idx = _called_position(mtype, tiles, from_seat, owner_seat)
+    base_y = y0 + (MELD_H - MELD_W) // 2  # baseline for upright tiles
+
+    x = x0
+    # Build per-position tile list. For CHI we also reorder so called tile sits
+    # at the displayed position rather than at tiles[calledIndex].
+    display_order = list(tiles)
+    if mtype == "CHI" and disp_idx is not None:
+        if called_idx < len(display_order):
+            called_tile = display_order.pop(called_idx)
+            display_order.insert(disp_idx, called_tile)
+    elif mtype in ("PON", "DAIMINKAN", "KAKAN") and disp_idx is not None:
+        # move called tile to disp_idx in display_order
+        # (original tiles order is as-is; for KAKAN the added tile goes on top
+        # of the rotated called tile separately)
+        pool = [t for i, t in enumerate(tiles)
+                if i != called_idx and (mtype != "KAKAN" or i != added_idx)]
+        called_tile = tiles[called_idx]
+        display_order = pool[:]
+        display_order.insert(disp_idx, called_tile)
+
+    for i, tile in enumerate(display_order):
+        is_back = (mtype == "ANKAN" and i in (1, 2))
+        name = "_back" if is_back else _tile_label_to_sprite(tile)
+        if i == disp_idx:
+            # rotated sideways
+            sprite = _tile(name, MELD_H, MELD_W)
+            # bottom-align with upright neighbors
+            top_y = y0 + MELD_H - MELD_W
+            _paste_tile(zone, sprite, x, top_y)
+            x += MELD_H + 1
+        else:
+            sprite = _tile(name, MELD_W, MELD_H)
             _paste_tile(zone, sprite, x, y0)
             x += MELD_W + 1
-        x += 8  # space between melds
+
+    # KAKAN: stack the added tile above the rotated called tile
+    if mtype == "KAKAN" and disp_idx is not None and 0 <= added_idx < len(tiles):
+        added_tile = tiles[added_idx]
+        name = _tile_label_to_sprite(added_tile)
+        sprite = _tile(name, MELD_H, MELD_W)
+        # find the x where the rotated called tile sits
+        sideways_x = x0
+        for i in range(disp_idx):
+            sideways_x += MELD_W + 1  # all before are upright (tiles-1 before disp_idx accounting for called extraction)
+        top_y = y0 + MELD_H - MELD_W - MELD_W - 1
+        _paste_tile(zone, sprite, sideways_x, top_y)
+
+    return x
 
 
-def _render_zone(player, name: str, is_self: bool,
+def _render_zone(player, name: str, seat: int, is_self: bool,
                  is_dealer: bool, chose_tile: str | None,
                  best_tile: str | None,
                  chose_is_mine: bool, best_is_mine: bool,
@@ -249,7 +345,7 @@ def _render_zone(player, name: str, is_self: bool,
     # ---- melds (right of river, same vertical region) ----------------
     if player.melds:
         meld_x = river_x + river_grid_w + 20
-        _draw_melds(zone, player.melds, meld_x, river_y)
+        _draw_melds(zone, player.melds, meld_x, river_y, seat)
 
     # ---- name / tags -------------------------------------------------
     tag_text = name
@@ -430,7 +526,7 @@ def render_decision(*, state, my_seat: int, names: list[str],
             zone_w, zone_h = LR_ZONE_W, LR_ZONE_H
 
         zone = _render_zone(
-            state.players[seat], names[seat],
+            state.players[seat], names[seat], seat,
             is_self=is_self, is_dealer=(seat == state.dealer),
             chose_tile=chose_tile, best_tile=best_tile,
             chose_is_mine=is_self, best_is_mine=is_self,
