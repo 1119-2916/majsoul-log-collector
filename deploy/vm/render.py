@@ -18,8 +18,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 # ---- geometry --------------------------------------------------------
 
-CANVAS_W = 1200
-CANVAS_H = 1260  # 1200 playing area + 60 footer
+CANVAS_W = 1600
+CANVAS_H = 1680  # 1600 playing area + 80 footer
 BG_FELT = (22, 85, 55)       # table felt
 BG_PANEL = (240, 238, 228)
 BG_FOOTER = (252, 252, 248)
@@ -34,23 +34,25 @@ COLOR_DEALER = (255, 200, 80)         # on felt: brighter
 COLOR_DIFF_POS = (30, 130, 30)
 COLOR_DIFF_NEG = (190, 30, 30)
 
-HAND_SELF_W, HAND_SELF_H = 54, 72     # self: face-up, prominent
-HAND_OTHER_W, HAND_OTHER_H = 26, 35   # others: tile backs (LR zone fit)
-RIVER_W, RIVER_H = 40, 52             # was 30,40 — enlarged for readability
-MELD_W, MELD_H = 36, 48
+HAND_SELF_W, HAND_SELF_H = 60, 80     # self: face-up (1.1x bump)
+HAND_OTHER_W, HAND_OTHER_H = 30, 40   # others: tile backs
+RIVER_W, RIVER_H = 72, 94             # ~1.8x bump — river is the focal area
+MELD_W, MELD_H = 52, 70
 RIVER_COLS = 7                         # 雀魂 convention: 7 tiles per row
 
 # Zone sizes (pre-rotation). `H` is "depth" (distance from table center
 # to outer edge). `W` is "width" along the table edge.
-TB_ZONE_W, TB_ZONE_H = 1200, 400      # top/bottom
-LR_ZONE_W, LR_ZONE_H = 400, 350       # left/right (W becomes vertical after rotate)
+TB_ZONE_W, TB_ZONE_H = 1600, 540      # top/bottom
+FOOTER_H = 80
+FOOTER_Y = CANVAS_H - FOOTER_H
+PLAY_H = CANVAS_H - FOOTER_H                  # 1600
+# LR zone's "W" (along-edge) must equal the vertical span between the
+# two TB zones, otherwise bottom TB overlaps the LR zones.
+LR_ZONE_W = PLAY_H - 2 * TB_ZONE_H            # 520
+LR_ZONE_H = 460                               # depth; horizontal on canvas
 
-# center panel sits inside the square bounded by the 4 zones
-PLAY_H = CANVAS_H - 60                # bottom 60px reserved for footer
 CENTER_RECT = (LR_ZONE_H, TB_ZONE_H,
                CANVAS_W - LR_ZONE_H, PLAY_H - TB_ZONE_H)
-FOOTER_H = 60
-FOOTER_Y = CANVAS_H - FOOTER_H
 
 ASSETS_DIR = Path(__file__).resolve().parent / "tile_assets"
 
@@ -107,17 +109,24 @@ def _tile(name: str, w: int, h: int) -> Image.Image:
     'P', or '_back' / '_front' / '_blank'.
 
     Face tiles (everything except the back/front/blank base) are
-    composited on top of the ivory `_front` base so they stay legible
-    on the dark felt."""
+    composited on top of the ivory `_front` base, inset with a margin
+    so the character has breathing room and reads as "a mark on the
+    tile" rather than "a mark that fills the tile"."""
     _load_raw()
     if name not in _TILE_RAW:
         name = "_blank"
     key = (name, w, h)
     if key not in _TILE_SCALED:
-        sprite = _TILE_RAW[name].resize((w, h), Image.Resampling.LANCZOS)
-        if name not in ("_back", "_front", "_blank"):
+        if name in ("_back", "_front", "_blank"):
+            sprite = _TILE_RAW[name].resize((w, h), Image.Resampling.LANCZOS)
+        else:
             base = _TILE_RAW["_front"].resize((w, h), Image.Resampling.LANCZOS).copy()
-            base.paste(sprite, (0, 0), sprite)
+            inset_x = max(3, w // 6)
+            inset_y = max(4, h // 7)
+            fw = max(1, w - inset_x * 2)
+            fh = max(1, h - inset_y * 2)
+            face = _TILE_RAW[name].resize((fw, fh), Image.Resampling.LANCZOS)
+            base.paste(face, (inset_x, inset_y), face)
             sprite = base
         _TILE_SCALED[key] = sprite
     return _TILE_SCALED[key]
@@ -149,7 +158,7 @@ def _paste_tile(canvas: Image.Image, sprite: Image.Image, x: int, y: int,
                        outline=border, width=border_w)
 
 
-def _dim(sprite: Image.Image, alpha_mul: float = 0.55) -> Image.Image:
+def _dim(sprite: Image.Image, alpha_mul: float = 0.78) -> Image.Image:
     img = sprite.copy()
     r, g, b, a = img.split()
     a = a.point(lambda v: int(v * alpha_mul))
@@ -192,33 +201,42 @@ def _meld_tiles(meld: dict) -> list[str]:
 def _draw_river_grid(zone: Image.Image, river_entries: list,
                      x0: int, y0: int, cols: int = RIVER_COLS) -> None:
     """Row-by-row river layout. The riichi declaration tile is laid
-    sideways, consuming one extra cell slot in its row. Tsumogiri tiles
-    are rendered dim."""
-    row_max_w = cols * (RIVER_W + 1) - 1
+    sideways with its face rotated with it. Tsumogiri tiles are
+    rendered dim. Tiles marked `called` were taken by another player
+    and no longer sit in the river — they are skipped here and drawn
+    in the caller's meld area instead. Row breaks are count-based
+    (one row = `cols` tiles) so a riichi tile does not force a shorter
+    row."""
     row = 0
+    col_count = 0
     cursor_x = 0
     for r in river_entries:
+        if r.get("called"):
+            continue  # moved to caller's meld
         tile = r.get("tile", "?")
         is_riichi = bool(r.get("riichi"))
         is_tsumogiri = bool(r.get("tsumogiri"))
-        is_called = bool(r.get("called"))
+        if col_count >= cols:
+            row += 1
+            col_count = 0
+            cursor_x = 0
         if is_riichi:
-            tw, th = RIVER_H, RIVER_W   # 90° (wider, shorter)
-            y_offset = (RIVER_H - RIVER_W) // 2  # vertically center
+            # load upright, then rotate 90° so the face rotates too
+            upright = _tile(_tile_label_to_sprite(tile), RIVER_W, RIVER_H)
+            sprite = upright.rotate(90, expand=True)
+            tw, th = RIVER_H, RIVER_W
+            y_offset = (RIVER_H - RIVER_W) // 2
         else:
+            sprite = _tile(_tile_label_to_sprite(tile), RIVER_W, RIVER_H)
             tw, th = RIVER_W, RIVER_H
             y_offset = 0
-        # wrap to a new row if this one doesn't fit
-        if cursor_x + tw > row_max_w and cursor_x > 0:
-            row += 1
-            cursor_x = 0
         x = x0 + cursor_x
         y = y0 + row * (RIVER_H + 1) + y_offset
-        sprite = _tile(_tile_label_to_sprite(tile), tw, th)
         if is_tsumogiri:
             sprite = _dim(sprite)
-        _paste_tile(zone, sprite, x, y, called=is_called)
+        _paste_tile(zone, sprite, x, y)
         cursor_x += tw + 1
+        col_count += 1
 
 
 def _draw_melds(zone: Image.Image, melds: list[dict],
@@ -284,8 +302,10 @@ def _draw_one_meld(zone: Image.Image, meld: dict, x0: int, y0: int,
         is_back = (mtype == "ANKAN" and i in (1, 2))
         name = "_back" if is_back else _tile_label_to_sprite(tile)
         if i == disp_idx:
-            # rotated sideways
-            sprite = _tile(name, MELD_H, MELD_W)
+            # rotated sideways — rotate the actual sprite so the face
+            # orients with the tile (not just its bounding box)
+            upright = _tile(name, MELD_W, MELD_H)
+            sprite = upright.rotate(90, expand=True)
             # bottom-align with upright neighbors
             top_y = y0 + MELD_H - MELD_W
             _paste_tile(zone, sprite, x, top_y)
@@ -299,11 +319,9 @@ def _draw_one_meld(zone: Image.Image, meld: dict, x0: int, y0: int,
     if mtype == "KAKAN" and disp_idx is not None and 0 <= added_idx < len(tiles):
         added_tile = tiles[added_idx]
         name = _tile_label_to_sprite(added_tile)
-        sprite = _tile(name, MELD_H, MELD_W)
-        # find the x where the rotated called tile sits
-        sideways_x = x0
-        for i in range(disp_idx):
-            sideways_x += MELD_W + 1  # all before are upright (tiles-1 before disp_idx accounting for called extraction)
+        upright = _tile(name, MELD_W, MELD_H)
+        sprite = upright.rotate(90, expand=True)
+        sideways_x = x0 + disp_idx * (MELD_W + 1)
         top_y = y0 + MELD_H - MELD_W - MELD_W - 1
         _paste_tile(zone, sprite, sideways_x, top_y)
 
@@ -319,42 +337,41 @@ def _render_zone(player, name: str, seat: int, is_self: bool,
     edge after rotation) and river near the top (= inner edge)."""
     zone = Image.new("RGBA", (zone_w, zone_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(zone)
-    f_name = _font(22)
-    f_small = _font(18)
+    f_name = _font(26)
+    f_small = _font(20)
 
     hw, hh = (HAND_SELF_W, HAND_SELF_H) if is_self \
         else (HAND_OTHER_W, HAND_OTHER_H)
 
     # vertical slots inside the zone (top → bottom):
     #   [river (RIVER_COLS × up to 3 rows)]
+    #   [melds row]
     #   [name / tags]
     #   [hand]
     river_cols = RIVER_COLS
     river_rows_max = 3
     river_h_max = river_rows_max * (RIVER_H + 1)
+    meld_h_slot = MELD_H + 6
     hand_h = hh
-    name_h = 26
-    pad = 8
+    name_h = 32
+    pad = 10
 
-    # place hand first (anchored to bottom)
+    # anchor hand to bottom; stack upward from there
     hand_y = zone_h - pad - hand_h
-    name_y = hand_y - pad - name_h
+    name_y = hand_y - 6 - name_h
+    meld_y = name_y - 4 - meld_h_slot if player.melds else name_y
     river_y = pad
-    # if there's room, push river slightly toward the name row
-    avail_above_name = name_y - river_y
-    if avail_above_name > river_h_max + pad:
-        river_y = max(pad, name_y - pad - river_h_max)
+    if river_y + river_h_max > meld_y - 6:
+        river_y = max(pad, meld_y - 6 - river_h_max)
 
-    # ---- river (shifted left, meld space to the right) ---------------
-    river_grid_w = river_cols * (RIVER_W + 1)
-    meld_reserve = 180
-    river_x = max(pad, (zone_w - river_grid_w - meld_reserve) // 2)
+    # ---- river (centered horizontally within the zone) ---------------
+    river_grid_w = river_cols * (RIVER_W + 1) - 1
+    river_x = max(pad, (zone_w - river_grid_w) // 2)
     _draw_river_grid(zone, player.river, river_x, river_y, cols=river_cols)
 
-    # ---- melds (right of river, same vertical region) ----------------
+    # ---- melds (own row between river and name) ----------------------
     if player.melds:
-        meld_x = river_x + river_grid_w + 20
-        _draw_melds(zone, player.melds, meld_x, river_y, seat)
+        _draw_melds(zone, player.melds, pad + 12, meld_y, seat)
 
     # ---- name / tags (bright text to read on felt) -------------------
     tag_text = name
