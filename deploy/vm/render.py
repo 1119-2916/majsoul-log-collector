@@ -1,13 +1,14 @@
-"""Render a mahjong board snapshot as a square PNG that mimics a 雀卓.
+"""Render a mahjong board snapshot as a PNG that mimics a 雀卓.
 
-Layout (1200 × 1200):
+Layout (1600 × 1780 = 1700 play + 80 footer):
   - 4 player zones around the edges, each rotated so the owner sits at
     their physical side of the table (self at bottom)
   - center panel with round / honba / kyotaku / dora / 4-player scores
-    (rank + score + diff from 25000)
-  - footer line with Chose / Best / loss values
+    (rank + score + diff from the self player's score)
+  - footer line with chose / best / loss values
 
 Tile sprites (public domain) are bundled in deploy/vm/tile_assets/.
+See docs/RENDER_SPEC.md for the full visual specification.
 """
 from __future__ import annotations
 
