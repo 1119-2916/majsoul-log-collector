@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 # ---- geometry --------------------------------------------------------
 
 CANVAS_W = 1600
-CANVAS_H = 1680  # 1600 playing area + 80 footer
+CANVAS_H = 1780  # 1700 playing area + 80 footer
 BG_FELT = (22, 85, 55)       # table felt
 BG_PANEL = (240, 238, 228)
 BG_FOOTER = (252, 252, 248)
@@ -34,22 +34,22 @@ COLOR_DEALER = (255, 200, 80)         # on felt: brighter
 COLOR_DIFF_POS = (30, 130, 30)
 COLOR_DIFF_NEG = (190, 30, 30)
 
-HAND_SELF_W, HAND_SELF_H = 60, 80     # self: face-up (1.1x bump)
-HAND_OTHER_W, HAND_OTHER_H = 30, 40   # others: tile backs
-RIVER_W, RIVER_H = 72, 94             # ~1.8x bump — river is the focal area
-MELD_W, MELD_H = 52, 70
+HAND_SELF_W, HAND_SELF_H = 78, 104    # self: face-up (1.3x on top of prior 1.1x)
+HAND_OTHER_W, HAND_OTHER_H = 32, 42   # others: tile backs
+RIVER_W, RIVER_H = 72, 94             # river — focal area
+MELD_W, MELD_H = 57, 77               # 1.1x
 RIVER_COLS = 7                         # 雀魂 convention: 7 tiles per row
 
 # Zone sizes (pre-rotation). `H` is "depth" (distance from table center
 # to outer edge). `W` is "width" along the table edge.
-TB_ZONE_W, TB_ZONE_H = 1600, 540      # top/bottom
+TB_ZONE_W, TB_ZONE_H = 1600, 560      # top/bottom
 FOOTER_H = 80
 FOOTER_Y = CANVAS_H - FOOTER_H
-PLAY_H = CANVAS_H - FOOTER_H                  # 1600
+PLAY_H = CANVAS_H - FOOTER_H                  # 1700
 # LR zone's "W" (along-edge) must equal the vertical span between the
-# two TB zones, otherwise bottom TB overlaps the LR zones.
-LR_ZONE_W = PLAY_H - 2 * TB_ZONE_H            # 520
-LR_ZONE_H = 460                               # depth; horizontal on canvas
+# two TB zones. Must be >= riichi-row width (RIVER_H + 6*(RIVER_W+1)).
+LR_ZONE_W = PLAY_H - 2 * TB_ZONE_H            # 580
+LR_ZONE_H = 480                               # depth; horizontal on canvas
 
 CENTER_RECT = (LR_ZONE_H, TB_ZONE_H,
                CANVAS_W - LR_ZONE_H, PLAY_H - TB_ZONE_H)
@@ -144,7 +144,7 @@ def _tile_label_to_sprite(label: str) -> str:
 # ---- primitives ------------------------------------------------------
 
 def _paste_tile(canvas: Image.Image, sprite: Image.Image, x: int, y: int,
-                *, border: tuple | None = None, border_w: int = 3,
+                *, border: tuple | None = None, border_w: int = 6,
                 called: bool = False) -> None:
     canvas.paste(sprite, (x, y), sprite)
     draw = ImageDraw.Draw(canvas)
@@ -460,52 +460,54 @@ def _draw_center(canvas: Image.Image, state, names: list[str],
                            radius=16, fill=BG_PANEL,
                            outline=(180, 180, 180), width=2)
 
-    f_round = _font(26)
-    f_score = _font(22)
-    f_diff = _font(16)
-    f_small = _font(16)
+    f_round = _font(36)
+    f_score = _font(32)
+    f_diff = _font(26)
+    f_small = _font(24)
 
     # round / honba
     rl = _round_label_jp(state.round_index, state.honba)
-    draw.text((left + 24, top + 20), rl, font=f_round, fill=COLOR_TEXT)
+    draw.text((left + 28, top + 24), rl, font=f_round, fill=COLOR_TEXT)
     # kyotaku / wall / turn
     sub = f"{turn}巡目  牌山{state.remaining}  供託{state.kyotaku}"
-    draw.text((left + 24, top + 60), sub, font=f_small, fill=COLOR_MUTED)
+    draw.text((left + 28, top + 76), sub, font=f_small, fill=COLOR_MUTED)
 
     # dora indicator(s)
-    dora_x = left + 24
-    dora_y = top + 100
-    draw.text((dora_x, dora_y + 8), "ドラ:", font=f_small, fill=COLOR_TEXT)
+    dora_x = left + 28
+    dora_y = top + 128
+    draw.text((dora_x, dora_y + 12), "ドラ:", font=f_small, fill=COLOR_TEXT)
     for i, dt in enumerate(state.dora):
-        sprite = _tile(_tile_label_to_sprite(dt), 40, 54)
+        sprite = _tile(_tile_label_to_sprite(dt), 52, 70)
         _paste_tile(canvas, sprite,
-                    dora_x + 56 + i * 44, dora_y - 2,
-                    border=(230, 180, 40), border_w=2)
+                    dora_x + 84 + i * 58, dora_y,
+                    border=(230, 180, 40), border_w=3)
 
     # scores table — rank order: top (rank 1) to bottom (rank 4)
+    # Diff shown is relative to the self player (PlateUp!), so self = +0.
     ranked = sorted(range(4), key=lambda s: -state.players[s].score)
     rank_digits = ("①", "②", "③", "④")
-    tbl_y = top + 180
-    row_h = 48
+    tbl_y = top + 230
+    row_h = 62
+    self_score = state.players[my_seat].score
     for r_idx, s in enumerate(ranked):
         y = tbl_y + r_idx * row_h
         p = state.players[s]
-        diff = p.score - 25000
+        diff = p.score - self_score
         prefix = rank_digits[r_idx]
         tag_me = "（自分）" if s == my_seat else ""
         tag_dealer = "・親" if s == state.dealer else ""
         tag_riichi = "・立直" if p.riichi else ""
         line = f"{prefix} {names[s]}{tag_dealer}{tag_me}{tag_riichi}"
-        draw.text((left + 24, y + 4), line, font=f_small, fill=COLOR_TEXT)
+        draw.text((left + 28, y + 4), line, font=f_small, fill=COLOR_TEXT)
         score_str = f"{p.score:,}"
         sw = int(draw.textlength(score_str, font=f_score))
-        draw.text((right - 24 - sw - 100, y), score_str,
+        draw.text((right - 28 - sw - 140, y), score_str,
                   font=f_score, fill=COLOR_TEXT)
         diff_col = COLOR_DIFF_POS if diff > 0 else (
             COLOR_DIFF_NEG if diff < 0 else COLOR_MUTED)
-        diff_str = f"{diff:+,}" if diff else "±0"
+        diff_str = f"{diff:+,}"
         dw = int(draw.textlength(diff_str, font=f_diff))
-        draw.text((right - 24 - dw, y + 4), diff_str,
+        draw.text((right - 28 - dw, y + 4), diff_str,
                   font=f_diff, fill=diff_col)
 
 
