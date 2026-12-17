@@ -158,7 +158,7 @@ def _paste_tile(canvas: Image.Image, sprite: Image.Image, x: int, y: int,
                        outline=border, width=border_w)
 
 
-def _dim(sprite: Image.Image, alpha_mul: float = 0.78) -> Image.Image:
+def _dim(sprite: Image.Image, alpha_mul: float = 0.94) -> Image.Image:
     img = sprite.copy()
     r, g, b, a = img.split()
     a = a.point(lambda v: int(v * alpha_mul))
@@ -170,15 +170,28 @@ def _row_of_tiles(zone: Image.Image, tiles: list[str], x0: int, y0: int,
                   tile_w: int, tile_h: int, *,
                   gap: int = 1, backs: bool = False,
                   called_flags: list[bool] | None = None,
-                  highlight: dict[int, tuple] | None = None) -> int:
+                  highlight: dict[int, tuple] | None = None,
+                  border_w: int = 6) -> int:
+    """Paste all tiles first, then draw borders on top. If the border
+    is drawn alongside each paste, the next tile's paste overlaps the
+    previous tile's right-edge border."""
     x = x0
+    positions: list[tuple[int, int, int, int]] = []
     for i, t in enumerate(tiles):
         sprite_name = "_back" if backs else _tile_label_to_sprite(t)
         sprite = _tile(sprite_name, tile_w, tile_h)
         called = bool(called_flags and i < len(called_flags) and called_flags[i])
-        border = highlight.get(i) if highlight else None
-        _paste_tile(zone, sprite, x, y0, border=border, called=called)
+        _paste_tile(zone, sprite, x, y0, called=called)
+        positions.append((x, y0, tile_w, tile_h))
         x += tile_w + gap
+    if highlight:
+        d = ImageDraw.Draw(zone)
+        for i, color in highlight.items():
+            if 0 <= i < len(positions):
+                px, py, pw, ph = positions[i]
+                d.rectangle([px - border_w, py - border_w,
+                             px + pw + border_w, py + ph + border_w],
+                            outline=color, width=border_w)
     return x
 
 
@@ -237,6 +250,22 @@ def _draw_river_grid(zone: Image.Image, river_entries: list,
         _paste_tile(zone, sprite, x, y)
         cursor_x += tw + 1
         col_count += 1
+
+
+def _meld_display_width(meld: dict) -> int:
+    """Horizontal width in pixels when rendered by _draw_one_meld."""
+    tiles = _meld_tiles(meld)
+    n = len(tiles)
+    if meld.get("type") == "ANKAN":
+        return n * MELD_W + (n - 1)
+    # one tile is rotated sideways (MELD_H wide), rest are upright
+    return (n - 1) * (MELD_W + 1) + MELD_H
+
+
+def _estimate_melds_width(melds: list[dict]) -> int:
+    if not melds:
+        return 0
+    return sum(_meld_display_width(m) for m in melds) + 10 * (len(melds) - 1)
 
 
 def _draw_melds(zone: Image.Image, melds: list[dict],
@@ -369,28 +398,33 @@ def _render_zone(player, name: str, seat: int, is_self: bool,
     river_x = max(pad, (zone_w - river_grid_w) // 2)
     _draw_river_grid(zone, player.river, river_x, river_y, cols=river_cols)
 
-    # ---- melds (own row between river and name) ----------------------
-    if player.melds:
-        _draw_melds(zone, player.melds, pad + 12, meld_y, seat)
+    # Anchor the name + melds cluster near ~1/4 of the zone width so
+    # they sit closer to the table center instead of the screen edge.
+    # For a TB zone (1600 wide), anchor ≈ x=400, which maps to canvas
+    # x=400 for self and x=1200 for toimen (symmetric 1/4 positions).
+    anchor_x = zone_w // 4
 
     # ---- name / tags (bright text to read on felt) -------------------
     tag_text = name
-    draw.text((pad + 12, name_y + 2), tag_text,
+    name_core_w = int(draw.textlength(tag_text, font=f_name))
+    extra_w = (42 if is_dealer else 0) + (60 if player.riichi else 0)
+    name_block_w = name_core_w + 10 + extra_w
+    name_x = max(pad, anchor_x - name_block_w // 2)
+    draw.text((name_x, name_y + 2), tag_text,
               font=f_name, fill=COLOR_TEXT_FELT)
-    tag_x = pad + 12 + int(draw.textlength(tag_text, font=f_name)) + 10
+    tag_x = name_x + name_core_w + 10
     if is_dealer:
         draw.text((tag_x, name_y + 6), "親", font=f_small, fill=COLOR_DEALER)
         tag_x += 32
     if player.riichi:
         draw.text((tag_x, name_y + 6), "立直",
                   font=f_small, fill=COLOR_RIICHI)
-        tag_x += 56
-    # score shown at right edge of name row for others; self's score is
-    # also on the center panel, so no redundancy problem
-    score_str = f"{player.score:,}"
-    sw = int(draw.textlength(score_str, font=f_name))
-    draw.text((zone_w - pad - 12 - sw, name_y + 2),
-              score_str, font=f_name, fill=COLOR_TEXT_FELT)
+
+    # ---- melds (anchored to the 1/4 position above the name) ---------
+    if player.melds:
+        meld_total_w = _estimate_melds_width(player.melds)
+        meld_x = max(pad, anchor_x - meld_total_w // 2)
+        _draw_melds(zone, player.melds, meld_x, meld_y, seat)
 
     # ---- hand --------------------------------------------------------
     hand_tiles = list(player.hand)
