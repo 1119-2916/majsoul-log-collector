@@ -3,12 +3,15 @@
 
 For each uuid passed with --uuid (or picked from the pending set):
   1. loads gs://<bucket>/decisions/{uuid}.jsonl + meta/{uuid}.json +
-     epsilon/{uuid}.json.gz
+     epsilon/{uuid}.json.gz, and optionally
+     gs://<bucket>/analysis/{uuid}.jsonl for problem-point analysis
   2. formats a Markdown game-header block (score, mode, paipu link)
-  3. rebuilds the board state at each flagged decision via sim.py and
-     draws it as a PNG via render.py (chosen tile in red, best in green)
-  4. POSTs one Discord message per game, with the header text as content
-     and the per-decision PNGs as file attachments
+     and posts it as a standalone Discord message
+  3. for each flagged decision, rebuilds the board state via sim.py,
+     draws it as a PNG via render.py (chosen in red, best in green),
+     builds the per-decision analysis text (ukeire comparison tables
+     from analysis/{uuid}.jsonl), and posts them together as one
+     Discord message so the image and text stay adjacent
 """
 from __future__ import annotations
 
@@ -45,6 +48,20 @@ DISCORD_CONTENT_LIMIT = 1900
 JST = dt.timezone(dt.timedelta(hours=9))
 log = logging.getLogger("mlc.report")
 
+# 分析結果のモジュール表示順と見出し
+MODULE_DISPLAY_ORDER = [
+    ("own_riichi",    "立直判断"),
+    ("own_kan",       "暗槓判断"),
+    ("own_added_kan", "加槓判断"),
+    ("own_discard",   "打牌比較 (ダマのみ)"),
+    ("opponent_ron",  "ロン/見逃し判断"),
+    ("opponent_call", "鳴き判断"),
+]
+# 内訳表示に載せる最大タイル種別数 (超えたら "他 N 種")
+BREAKDOWN_LIMIT = 6
+# 1 モジュールあたりの比較行の最大数
+COMPARISON_LIMIT = 4
+
 
 def _secret(name: str) -> str:
     from google.cloud import secretmanager
@@ -67,6 +84,23 @@ def _load_meta(uuid: str) -> dict:
 def _load_decisions(uuid: str) -> list[dict]:
     raw = gcs.download_bytes(f"decisions/{uuid}.jsonl")
     return [json.loads(l) for l in raw.decode("utf-8").splitlines() if l.strip()]
+
+
+def _load_analysis(uuid: str) -> dict[tuple[int, int, int], dict]:
+    """Optional; returns {} if analysis/{uuid}.jsonl not yet present."""
+    try:
+        raw = gcs.download_bytes(f"analysis/{uuid}.jsonl")
+    except Exception as e:  # noqa: BLE001
+        log.info("  no analysis jsonl (yet): %s", e)
+        return {}
+    out: dict[tuple[int, int, int], dict] = {}
+    for line in raw.decode("utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        key = (row["round_index"], row["honba"], row["step_index"])
+        out[key] = row
+    return out
 
 
 def _find_round_index(result: dict, round_index: int, honba: int) -> int:
@@ -93,12 +127,6 @@ def _decision_image(result: dict, names: list[str], my_seat: int,
 
 
 def _tile_from_label(label: str) -> str | None:
-    # labels from actions.decode include a tile for discard/pon/chi/kan.
-    # Fast path: decode is deterministic and gives us the tile directly
-    # via the step's chosen/best candidate, so we actually store it in
-    # the jsonl. But the report jsonl we wrote only kept .label, so we
-    # re-derive from the label text. Keep this robust and ignore any
-    # label that doesn't carry a tile (ツモ和了 / ロン和了 / パス / 九種九牌).
     import re
     m = re.search(r"([1-9][mps]|[ESWNPFC])(?:$|[^a-zA-Z])", label)
     return m.group(1) if m else None
@@ -134,6 +162,85 @@ def format_game_header(meta: dict, decisions: list[dict]) -> str:
     return "\n".join(parts)
 
 
+def _format_breakdown(breakdown: list[dict]) -> str:
+    """Render receive-tile breakdown. Trim beyond BREAKDOWN_LIMIT items."""
+    if not breakdown:
+        return "受け入れなし"
+    shown = breakdown[:BREAKDOWN_LIMIT]
+    parts = [f"{b['tile']}×{b['residual']}" for b in shown]
+    if len(breakdown) > BREAKDOWN_LIMIT:
+        parts.append(f"他{len(breakdown) - BREAKDOWN_LIMIT}種")
+    return " ".join(parts)
+
+
+def _format_own_discard(result: dict, chose_action_id: int) -> list[str]:
+    if result.get("status") != "ok":
+        return [f"  ({result.get('status', 'unknown')})"]
+    comp = sorted(result.get("comparison", []),
+                  key=lambda r: r.get("loss", 0.0))
+    top = comp[:COMPARISON_LIMIT]
+    # Make sure the actually-chosen row is shown even when its loss
+    # rank is outside the top window.
+    top_ids = {r["action_id"] for r in top}
+    extra = None
+    if chose_action_id not in top_ids:
+        for r in comp:
+            if r["action_id"] == chose_action_id:
+                extra = r
+                break
+    rows = list(top)
+    if extra is not None:
+        rows.append(extra)
+
+    def _row(r):
+        if r.get("status") == "tile_not_in_hand":
+            return f"  {r['tile']:>3}  (手牌になし)"
+        marker = "←chose" if r["action_id"] == chose_action_id else ""
+        return (f"  {r['tile']:>3}  "
+                f"受入 {r['raw_ukeire']:>2}枚 "
+                f"(実残 {r['effective_ukeire']:>2}枚)  "
+                f"向聴→{r['shanten_after']}  "
+                f"内訳: {_format_breakdown(r.get('breakdown', []))}  "
+                f"{marker}").rstrip()
+
+    return [_row(r) for r in rows]
+
+
+def _format_decision_analysis(decision: dict, analysis_row: dict | None
+                              ) -> str:
+    header = (
+        f"**{decision['round_label']} {decision['turn']}巡目**  "
+        f"chose: {decision['chosen']['label']}  "
+        f"best: {decision['best']['label']}  "
+        f"(loss={decision['loss_delta']:.4f})"
+    )
+    modules = (analysis_row or {}).get("modules", {})
+    if not modules:
+        return header
+
+    sections: list[str] = []
+    for key, label in MODULE_DISPLAY_ORDER:
+        if key not in modules:
+            continue
+        m = modules[key]
+        status = m.get("status")
+        if status == "ok" and key == "own_discard":
+            lines = _format_own_discard(m, decision["chosen"]["action_id"])
+            if lines:
+                sections.append(f"[{label}]")
+                sections.extend(lines)
+        elif status == "not_implemented":
+            sections.append(f"[{label}] 分析未実装")
+        elif status == "error":
+            sections.append(f"[{label}] エラー: {m.get('error', '')}")
+        elif status == "ok":
+            sections.append(f"[{label}] 分析完了 (表示未対応)")
+    if not sections:
+        return header
+    body = "\n".join(sections)
+    return f"{header}\n```\n{body}\n```"
+
+
 def pending_uuids(limit: int) -> list[str]:
     have = {name[len("decisions/"):-len(".jsonl")]
             for name in gcs.list_prefix("decisions/")
@@ -154,43 +261,57 @@ def _post_with_files(webhook: str, content: str,
     r.raise_for_status()
 
 
+def _truncate(content: str) -> str:
+    """Trim content to Discord's text limit, with a visible ellipsis."""
+    if len(content) <= DISCORD_CONTENT_LIMIT:
+        return content
+    return content[: DISCORD_CONTENT_LIMIT - 20] + "\n…(切り詰め)"
+
+
 def process_game(uuid: str, webhook: str | None, dry_run: bool) -> None:
     meta = _load_meta(uuid)
     decisions = _load_decisions(uuid)
-    content = format_game_header(meta, decisions)
-    log.info("  %s: %d decisions, content=%d chars",
-             uuid, len(decisions), len(content))
+    analysis = _load_analysis(uuid)
+    header_content = format_game_header(meta, decisions)
+    log.info("  %s: %d decisions, header=%d chars, analysis_rows=%d",
+             uuid, len(decisions), len(header_content), len(analysis))
 
-    images: list[tuple[str, bytes]] = []
-    if decisions:
-        result = _load_epsilon(uuid)
-        names = result["record"]["names"]
-        nick = meta.get("my_nickname")
-        if nick not in names:
-            raise ValueError(
-                f"{uuid}: meta nickname {nick!r} not in names {names!r}")
-        my_seat = names.index(nick)
-        for i, d in enumerate(decisions, 1):
-            png = _decision_image(result, names, my_seat, d)
-            fname = f"{uuid}_{i:02d}_{d['round_label']}_step{d['step_index']}.png"
-            images.append((fname, png))
-
+    # Post 1: game header (text only)
     if dry_run:
-        log.info("  dry-run: would post %d-char content with %d images",
-                 len(content), len(images))
-        for name, blob in images:
-            log.info("    attachment: %s (%d bytes)", name, len(blob))
+        log.info("  dry-run: would post header (%d chars)",
+                 len(header_content))
+    else:
+        assert webhook
+        _post_with_files(webhook, _truncate(header_content), [])
+        log.info("  posted header")
+
+    if not decisions:
         return
 
-    assert webhook, "webhook URL required for live post"
-    # Discord allows up to 10 attachments per message; we expect ≤ top_n=3
-    # typically, but split defensively.
-    batch = 10
-    for start in range(0, max(1, len(images)), batch):
-        chunk_images = images[start:start + batch]
-        chunk_content = content if start == 0 else ""
-        _post_with_files(webhook, chunk_content, chunk_images)
-        log.info("  posted chunk with %d images", len(chunk_images))
+    result = _load_epsilon(uuid)
+    names = result["record"]["names"]
+    nick = meta.get("my_nickname")
+    if nick not in names:
+        raise ValueError(
+            f"{uuid}: meta nickname {nick!r} not in names {names!r}")
+    my_seat = names.index(nick)
+
+    # Post 2..N: one per decision, image + analysis text as content
+    for i, d in enumerate(decisions, 1):
+        png = _decision_image(result, names, my_seat, d)
+        fname = (f"{uuid}_{i:02d}_{d['round_label']}_"
+                 f"step{d['step_index']}.png")
+        key = (d["round_index"], d["honba"], d["step_index"])
+        content = _format_decision_analysis(d, analysis.get(key))
+        content = _truncate(content)
+        if dry_run:
+            log.info("  dry-run: would post decision %d (%d chars, 1 image)",
+                     i, len(content))
+            log.info("    content preview:\n%s", content)
+            continue
+        assert webhook
+        _post_with_files(webhook, content, [(fname, png)])
+        log.info("  posted decision %d", i)
 
 
 def main() -> int:

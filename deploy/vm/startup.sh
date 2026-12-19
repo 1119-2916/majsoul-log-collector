@@ -67,6 +67,15 @@ if ! done_once python; then
   mark python
 fi
 
+# ---- 2a) xiangting (牌効率計算) ---------------------------------------
+# Kept as its own idempotent block so existing VMs pick it up on next
+# boot without having to clear the python marker.
+if ! done_once xiangting; then
+  log "installing xiangting"
+  /opt/mlc/venv/bin/pip install xiangting
+  mark xiangting
+fi
+
 # ---- 2b) Repo checkout (git pull every boot to keep analyze.py fresh) --
 REPO_URL="https://github.com/1119-2916/majsoul-log-collector.git"
 REPO_DIR=/opt/mlc/repo
