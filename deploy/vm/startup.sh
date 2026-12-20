@@ -76,6 +76,13 @@ if ! done_once xiangting; then
   mark xiangting
 fi
 
+# ---- 2a2) matplotlib + numpy (分布グラフ描画) -------------------------
+if ! done_once matplotlib; then
+  log "installing matplotlib"
+  /opt/mlc/venv/bin/pip install matplotlib numpy
+  mark matplotlib
+fi
+
 # ---- 2b) Repo checkout (git pull every boot to keep analyze.py fresh) --
 REPO_URL="https://github.com/1119-2916/majsoul-log-collector.git"
 REPO_DIR=/opt/mlc/repo

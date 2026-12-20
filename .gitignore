@@ -24,3 +24,6 @@ deploy/terraform/crash.log
 *-sa.json
 gcp-sa.json
 mlc-muse-key.json
+
+# tmux session logs
+tmux-*.log

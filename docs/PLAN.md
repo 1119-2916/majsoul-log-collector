@@ -247,6 +247,7 @@ majsoul-log-collector/
 - amae-koromo スタッツ API をレポートに統合（当日成績 vs 玉の間平均など）
 - 東風戦対応（Epsilon upstream に variant 追加が入ったら合流）
 - BigQuery への昇格判断
+- **週次バッチの導入**: `deploy/vm/distribution.py` を既存の 1 対局単位パイプラインとは別系で週 1 回起動し、直近 N 試合の loss 分布グラフを Discord に投稿する。現状は単体 CLI として実装済み（`--limit 10 --post`）で、組み込みは週次バッチ導入時に行う。将来的に他の集計系（局収支、放銃率などの俯瞰指標）も同じバッチに乗せる想定。
 
 ## コストモデル（月額、推定）
 

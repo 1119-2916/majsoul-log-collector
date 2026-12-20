@@ -35,7 +35,9 @@ sys.path.insert(0, str(ROOT))
 from mlc import gcs  # noqa: E402
 import sim  # noqa: E402
 import render  # noqa: E402
-from actions import decode  # noqa: E402
+from actions import decode, round_label  # noqa: E402
+from extract import _decisions_in_round  # noqa: E402
+from analysis.dispatch import dispatch  # noqa: E402
 
 DISCORD_SECRET_NAME = "discord-webhook-url"
 MODE_LABELS = {
@@ -132,17 +134,23 @@ def _tile_from_label(label: str) -> str | None:
     return m.group(1) if m else None
 
 
-def format_game_header(meta: dict, decisions: list[dict]) -> str:
+def _game_label(meta: dict) -> str:
+    """One-line game identifier shared by header and per-decision posts."""
     mode = MODE_LABELS.get(meta.get("mode_id"), f"mode{meta.get('mode_id')}")
+    start = meta.get("start_time")
+    date_label = ""
+    if start:
+        date_label = dt.datetime.fromtimestamp(start, JST).strftime(
+            "%m/%d %H:%M")
+    return f"🀄 {mode}  {date_label}".rstrip()
+
+
+def format_game_header(meta: dict, decisions: list[dict]) -> str:
     rank = meta.get("my_rank")
     score = meta.get("my_score")
     rank_tag = RANK_EMOJI.get(rank, f"{rank}着" if rank else "?")
-    start = meta.get("start_time")
-    start_label = ""
-    if start:
-        start_label = dt.datetime.fromtimestamp(start, JST).strftime("%H:%M")
     score_str = f"{score:+,d}" if score is not None else "?"
-    header = f"🀄 {mode}  {start_label} 開始  {rank_tag}  {score_str}"
+    header = f"{_game_label(meta)} 開始  {rank_tag}  {score_str}"
     if not decisions:
         body = "乖離判断なし（threshold 未満）"
     else:
@@ -297,13 +305,14 @@ def process_game(uuid: str, webhook: str | None, dry_run: bool) -> None:
     my_seat = names.index(nick)
 
     # Post 2..N: one per decision, image + analysis text as content
+    game_label = _game_label(meta)
     for i, d in enumerate(decisions, 1):
         png = _decision_image(result, names, my_seat, d)
         fname = (f"{uuid}_{i:02d}_{d['round_label']}_"
                  f"step{d['step_index']}.png")
         key = (d["round_index"], d["honba"], d["step_index"])
-        content = _format_decision_analysis(d, analysis.get(key))
-        content = _truncate(content)
+        content = _truncate(
+            f"{game_label}\n{_format_decision_analysis(d, analysis.get(key))}")
         if dry_run:
             log.info("  dry-run: would post decision %d (%d chars, 1 image)",
                      i, len(content))
@@ -314,10 +323,84 @@ def process_game(uuid: str, webhook: str | None, dry_run: bool) -> None:
         log.info("  posted decision %d", i)
 
 
+def process_decision_adhoc(uuid: str, round_idx: int, step_index: int,
+                           webhook: str | None, dry_run: bool) -> None:
+    """Analyze and post a single decision addressed by (uuid, round_idx, step).
+
+    `round_idx` is the 0-based index into `result.rounds` (the list order
+    the epsilon JSON serializes, same as scan output's "R{ri}"), not the
+    in-game round number. Walks that single round's steps to locate the
+    my-seat decision at `step_index`, runs the diagnose dispatch on the
+    fly, and posts the image + analysis text as one Discord message. No
+    game-header post is sent and nothing is written to decisions/ or
+    analysis/.
+    """
+    meta = _load_meta(uuid)
+    result = _load_epsilon(uuid)
+    names = result["record"]["names"]
+    nick = meta.get("my_nickname")
+    if nick not in names:
+        raise ValueError(
+            f"{uuid}: meta nickname {nick!r} not in names {names!r}")
+    my_seat = names.index(nick)
+
+    rounds = result.get("rounds", [])
+    if not (0 <= round_idx < len(rounds)):
+        raise ValueError(
+            f"{uuid}: round_idx {round_idx} out of range [0, {len(rounds)})")
+    r = rounds[round_idx]
+    hit = None
+    for d in _decisions_in_round(r, my_seat):
+        if d["step_index"] == step_index:
+            hit = {
+                "round_index": r["roundIndex"],
+                "honba": r.get("honba", 0),
+                "kyotaku": r.get("start", {}).get("kyotaku", 0),
+                "round_label": round_label(r["roundIndex"], r.get("honba", 0)),
+                **d,
+            }
+            break
+    if hit is None:
+        raise ValueError(
+            f"{uuid}: no my-seat decision at round_idx={round_idx} "
+            f"step_index={step_index}")
+    list_idx = round_idx
+
+    state = sim.state_before_step(result, list_idx, step_index)
+    modules_result = dispatch(state, my_seat, hit)
+    analysis_row = {
+        "round_index": hit["round_index"],
+        "honba": hit["honba"],
+        "step_index": hit["step_index"],
+        "seat": my_seat,
+        "modules": modules_result,
+    }
+
+    png = _decision_image(result, names, my_seat, hit)
+    fname = f"{uuid}_{hit['round_label']}_step{step_index}.png"
+    content = _truncate(
+        f"{_game_label(meta)}\n{_format_decision_analysis(hit, analysis_row)}")
+    log.info("  %s step %d: %s → %s  loss=%.4f  content=%d chars",
+             uuid, step_index, hit["chosen"]["label"], hit["best"]["label"],
+             hit["loss_delta"], len(content))
+    if dry_run:
+        log.info("  dry-run: would post (1 image)")
+        log.info("    content preview:\n%s", content)
+        return
+    assert webhook
+    _post_with_files(webhook, content, [(fname, png)])
+    log.info("  posted adhoc decision")
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--uuid", action="append", default=[],
                    help="report only these uuids (repeatable)")
+    p.add_argument("--round", dest="round_idx", type=int, default=None,
+                   help="adhoc mode: 0-based index into result.rounds "
+                        "(the \"R{N}\" in distribution scan output)")
+    p.add_argument("--step", type=int, default=None,
+                   help="adhoc mode: step_index inside that round")
     p.add_argument("--limit", type=int, default=20,
                    help="max uuids to report when --uuid not given")
     p.add_argument("--dry-run", action="store_true",
@@ -327,6 +410,14 @@ def main() -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
     )
+
+    if args.step is not None or args.round_idx is not None:
+        if args.step is None or args.round_idx is None or len(args.uuid) != 1:
+            p.error("adhoc mode needs --uuid X --round N --step M (all three)")
+        webhook = None if args.dry_run else _secret(DISCORD_SECRET_NAME)
+        process_decision_adhoc(args.uuid[0], args.round_idx, args.step,
+                               webhook, args.dry_run)
+        return 0
 
     pending = list(args.uuid) if args.uuid else pending_uuids(args.limit)
     if not pending:
