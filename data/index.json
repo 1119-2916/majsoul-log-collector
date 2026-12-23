@@ -1,15 +1,13 @@
 {
-  "total": 266,
+  "total": 280,
   "last_run": {
-    "ran_at": 1797694412,
+    "ran_at": 1798000919,
     "listing": {
       "status": "ok",
       "fetched": 100,
-      "unique": 100,
-      "added": 18,
-      "duplicates": 82
+      "added": 14,
+      "duplicates": 86
     },
-    "total": 266,
-    "note": "one-off gold south batch 2026-12-20; latest 100 unique"
+    "total": 280
   }
 }
